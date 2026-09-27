@@ -250,6 +250,12 @@ const elements = {
   historyCount: document.getElementById('historyCount'),
 
   // Mode 2: A/B Arena Elements
+  arenaPromptPanel: document.getElementById('arenaPromptPanel'),
+  arenaCollapsePromptBtn: document.getElementById('arenaCollapsePromptBtn'),
+  arenaPromptCollapsedPill: document.getElementById('arenaPromptCollapsedPill'),
+  arenaPromptPillText: document.getElementById('arenaPromptPillText'),
+  arenaPromptHint: document.getElementById('arenaPromptHint'),
+  arenaMiniRerunBtn: document.getElementById('arenaMiniRerunBtn'),
   arenaPromptInput: document.getElementById('arenaPromptInput'),
   runArenaBtn: document.getElementById('runArenaBtn'),
   arenaSummaryBanner: document.getElementById('arenaSummaryBanner'),
@@ -273,13 +279,16 @@ const elements = {
 
   // Model A
   arenaCardA: document.getElementById('arenaCardA'),
+  arenaCollapseCardA: document.getElementById('arenaCollapseCardA'),
   arenaModelAName: document.getElementById('arenaModelAName'),
+  arenaCollapsedInfoA: document.getElementById('arenaCollapsedInfoA'),
   arenaToggleAdvancedA: document.getElementById('arenaToggleAdvancedA'),
   arenaStatusA: document.getElementById('arenaStatusA'),
   arenaModelAProvider: document.getElementById('arenaModelAProvider'),
   arenaModelAInput: document.getElementById('arenaModelAInput'),
   arenaAdvancedPanelA: document.getElementById('arenaAdvancedPanelA'),
   arenaKeyA: document.getElementById('arenaKeyA'),
+  toggleArenaKeyA: document.getElementById('toggleArenaKeyA'),
   arenaUrlA: document.getElementById('arenaUrlA'),
   arenaChipsA: document.getElementById('arenaChipsA'),
   arenaOutputA: document.getElementById('arenaOutputA'),
@@ -294,13 +303,16 @@ const elements = {
 
   // Model B
   arenaCardB: document.getElementById('arenaCardB'),
+  arenaCollapseCardB: document.getElementById('arenaCollapseCardB'),
   arenaModelBName: document.getElementById('arenaModelBName'),
+  arenaCollapsedInfoB: document.getElementById('arenaCollapsedInfoB'),
   arenaToggleAdvancedB: document.getElementById('arenaToggleAdvancedB'),
   arenaStatusB: document.getElementById('arenaStatusB'),
   arenaModelBProvider: document.getElementById('arenaModelBProvider'),
   arenaModelBInput: document.getElementById('arenaModelBInput'),
   arenaAdvancedPanelB: document.getElementById('arenaAdvancedPanelB'),
   arenaKeyB: document.getElementById('arenaKeyB'),
+  toggleArenaKeyB: document.getElementById('toggleArenaKeyB'),
   arenaUrlB: document.getElementById('arenaUrlB'),
   arenaChipsB: document.getElementById('arenaChipsB'),
   arenaOutputB: document.getElementById('arenaOutputB'),
@@ -640,12 +652,25 @@ function bindEventListeners() {
     saveAllState();
   });
 
-  // Toggle Password Visibility
-  elements.toggleKeyVisibilityBtn.addEventListener('click', () => {
-    const currentType = elements.apiKeyInput.getAttribute('type');
-    const newType = currentType === 'password' ? 'text' : 'password';
-    elements.apiKeyInput.setAttribute('type', newType);
-  });
+  // Toggle Password Visibility Helper
+  function setupPasswordToggle(buttonEl, inputEl) {
+    if (!buttonEl || !inputEl) return;
+    const eyeOpenSvg = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>`;
+    const eyeOffSvg = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>`;
+
+    buttonEl.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const isPassword = inputEl.getAttribute('type') === 'password';
+      inputEl.setAttribute('type', isPassword ? 'text' : 'password');
+      buttonEl.classList.toggle('revealed', isPassword);
+      buttonEl.title = isPassword ? 'Hide API key' : 'Show API key';
+      buttonEl.innerHTML = isPassword ? eyeOffSvg : eyeOpenSvg;
+    });
+  }
+
+  // Sidebar Password Visibility
+  setupPasswordToggle(elements.toggleKeyVisibilityBtn, elements.apiKeyInput);
 
   // Model Input Change
   elements.modelInput.addEventListener('input', (e) => {
@@ -2921,10 +2946,132 @@ function renderHistory() {
 // ----------------------------------------------------
 // Mode 2: A/B Arena Dual Comparison Runner
 // ----------------------------------------------------
+function updateArenaCollapsedInfo(side) {
+  const providerEl = elements[`arenaModel${side}Provider`];
+  const modelEl = elements[`arenaModel${side}Input`];
+  const infoEl = elements[`arenaCollapsedInfo${side}`];
+  if (!infoEl) return;
+
+  const providerKey = providerEl ? providerEl.value : '';
+  const providerName = PROVIDER_PRESETS[providerKey]?.name || providerKey || 'Custom';
+  const modelName = modelEl?.value?.trim() || 'Default';
+
+  infoEl.innerHTML = `<span class="collapsed-provider">${escapeHtml(providerName)}</span><span class="collapsed-sep">/</span><span class="collapsed-model">${escapeHtml(modelName)}</span>`;
+}
+
+function updateArenaPromptCollapsedPreview() {
+  if (!elements.arenaPromptInput || !elements.arenaPromptPillText) return;
+  const prompt = elements.arenaPromptInput.value.trim();
+  const truncated = prompt.length > 70 ? prompt.slice(0, 67) + '...' : (prompt || 'No query entered');
+  elements.arenaPromptPillText.textContent = truncated;
+}
+
+function setArenaConfigsCollapsed(side, collapse) {
+  const cardEl = elements[`arenaCard${side}`];
+  const btnEl = elements[`arenaCollapseCard${side}`];
+  const infoEl = elements[`arenaCollapsedInfo${side}`];
+  if (!cardEl) return;
+
+  const shouldCollapse = collapse !== undefined ? collapse : !cardEl.classList.contains('configs-collapsed');
+
+  if (shouldCollapse) {
+    cardEl.classList.add('configs-collapsed');
+    if (btnEl) {
+      btnEl.title = `Expand Model ${side} Configuration`;
+      btnEl.setAttribute('aria-expanded', 'false');
+    }
+    updateArenaCollapsedInfo(side);
+    if (infoEl) infoEl.style.display = 'inline-flex';
+  } else {
+    cardEl.classList.remove('configs-collapsed');
+    if (btnEl) {
+      btnEl.title = `Collapse Model ${side} Configuration`;
+      btnEl.setAttribute('aria-expanded', 'true');
+    }
+    if (infoEl) infoEl.style.display = 'none';
+  }
+}
+
+function setArenaPromptCollapsed(collapse) {
+  const panelEl = elements.arenaPromptPanel;
+  const btnEl = elements.arenaCollapsePromptBtn;
+  const pillEl = elements.arenaPromptCollapsedPill;
+  const miniRunEl = elements.arenaMiniRerunBtn;
+  const hintEl = elements.arenaPromptHint;
+  if (!panelEl) return;
+
+  const shouldCollapse = collapse !== undefined ? collapse : !panelEl.classList.contains('prompt-collapsed');
+
+  if (shouldCollapse) {
+    panelEl.classList.add('prompt-collapsed');
+    if (btnEl) {
+      btnEl.title = 'Expand Shared Query Panel';
+      btnEl.setAttribute('aria-expanded', 'false');
+    }
+    updateArenaPromptCollapsedPreview();
+    if (pillEl) pillEl.style.display = 'inline-flex';
+    if (miniRunEl) miniRunEl.style.display = 'inline-flex';
+    if (hintEl) hintEl.style.display = 'none';
+  } else {
+    panelEl.classList.remove('prompt-collapsed');
+    if (btnEl) {
+      btnEl.title = 'Collapse Shared Query Panel';
+      btnEl.setAttribute('aria-expanded', 'true');
+    }
+    if (pillEl) pillEl.style.display = 'none';
+    if (miniRunEl) miniRunEl.style.display = 'none';
+    if (hintEl) hintEl.style.display = 'inline';
+  }
+}
+
+function autoCollapseArenaAfterResults() {
+  setArenaConfigsCollapsed('A', true);
+  setArenaConfigsCollapsed('B', true);
+  setArenaPromptCollapsed(true);
+}
+
 function initArenaMode() {
   if (elements.runArenaBtn) {
     elements.runArenaBtn.addEventListener('click', runArenaTest);
   }
+
+  // Collapsible Arena Controls (Shared Query & Model Cards)
+  if (elements.arenaCollapsePromptBtn) {
+    elements.arenaCollapsePromptBtn.addEventListener('click', () => setArenaPromptCollapsed());
+  }
+  if (elements.arenaPromptCollapsedPill) {
+    elements.arenaPromptCollapsedPill.addEventListener('click', () => {
+      setArenaPromptCollapsed(false);
+      elements.arenaPromptInput?.focus();
+    });
+  }
+  if (elements.arenaMiniRerunBtn) {
+    elements.arenaMiniRerunBtn.addEventListener('click', runArenaTest);
+  }
+
+  if (elements.arenaCollapseCardA) {
+    elements.arenaCollapseCardA.addEventListener('click', () => setArenaConfigsCollapsed('A'));
+  }
+  if (elements.arenaCollapsedInfoA) {
+    elements.arenaCollapsedInfoA.addEventListener('click', () => {
+      setArenaConfigsCollapsed('A', false);
+      elements.arenaModelAInput?.focus();
+    });
+  }
+
+  if (elements.arenaCollapseCardB) {
+    elements.arenaCollapseCardB.addEventListener('click', () => setArenaConfigsCollapsed('B'));
+  }
+  if (elements.arenaCollapsedInfoB) {
+    elements.arenaCollapsedInfoB.addEventListener('click', () => {
+      setArenaConfigsCollapsed('B', false);
+      elements.arenaModelBInput?.focus();
+    });
+  }
+
+  // API Key Reveal / Hide Toggles (Eye Icons) for Arena Model A & B
+  setupPasswordToggle(elements.toggleArenaKeyA, elements.arenaKeyA);
+  setupPasswordToggle(elements.toggleArenaKeyB, elements.arenaKeyB);
 
   if (elements.arenaPromptInput) {
     elements.arenaPromptInput.addEventListener('keydown', (e) => {
@@ -2936,6 +3083,7 @@ function initArenaMode() {
       }
     });
     elements.arenaPromptInput.addEventListener('input', () => {
+      updateArenaPromptCollapsedPreview();
       debouncedSaveState();
     });
   }
@@ -2958,6 +3106,7 @@ function initArenaMode() {
         copyArenaConfig('A', 'B', true);
       }
       updateArenaChipsSelection('A');
+      updateArenaCollapsedInfo('A');
       saveAllState();
     });
   }
@@ -2965,12 +3114,16 @@ function initArenaMode() {
   if (elements.arenaModelAInput) {
     elements.arenaModelAInput.addEventListener('input', () => {
       updateArenaChipsSelection('A');
+      updateArenaCollapsedInfo('A');
       debouncedSaveState();
     });
   }
 
   if (elements.arenaToggleAdvancedA && elements.arenaAdvancedPanelA) {
     elements.arenaToggleAdvancedA.addEventListener('click', () => {
+      if (elements.arenaCardA?.classList.contains('configs-collapsed')) {
+        setArenaConfigsCollapsed('A', false);
+      }
       const isCollapsed = elements.arenaAdvancedPanelA.classList.toggle('collapsed');
       elements.arenaToggleAdvancedA.classList.toggle('active', !isCollapsed);
       saveAllState();
@@ -3008,6 +3161,7 @@ function initArenaMode() {
         elements.arenaKeyB.value = state.savedKeys[provider];
       }
       updateArenaChipsSelection('B');
+      updateArenaCollapsedInfo('B');
       saveAllState();
     });
   }
@@ -3015,12 +3169,16 @@ function initArenaMode() {
   if (elements.arenaModelBInput) {
     elements.arenaModelBInput.addEventListener('input', () => {
       updateArenaChipsSelection('B');
+      updateArenaCollapsedInfo('B');
       debouncedSaveState();
     });
   }
 
   if (elements.arenaToggleAdvancedB && elements.arenaAdvancedPanelB) {
     elements.arenaToggleAdvancedB.addEventListener('click', () => {
+      if (elements.arenaCardB?.classList.contains('configs-collapsed')) {
+        setArenaConfigsCollapsed('B', false);
+      }
       const isCollapsed = elements.arenaAdvancedPanelB.classList.toggle('collapsed');
       elements.arenaToggleAdvancedB.classList.toggle('active', !isCollapsed);
       saveAllState();
@@ -3113,6 +3271,9 @@ function initArenaMode() {
 
   // Initial restore or fallback sync
   restoreArenaState();
+  updateArenaCollapsedInfo('A');
+  updateArenaCollapsedInfo('B');
+  updateArenaPromptCollapsedPreview();
 }
 
 // Pull active sidebar provider, baseUrl, apiKey, and model into Model A or B
@@ -3137,6 +3298,7 @@ function pullSidebarToArena(side) {
   if (nameLabel) nameLabel.textContent = model || (`Model ${side}`);
 
   updateArenaChipsSelection(side);
+  updateArenaCollapsedInfo(side);
 
   // If custom credentials or non-default base URL, reveal advanced panel
   if (apiKey || (baseUrl && baseUrl !== PROVIDER_PRESETS[provider]?.baseUrl)) {
@@ -3198,6 +3360,8 @@ function copyArenaConfig(fromSide, toSide, silent = false) {
     }
   }
 
+  updateArenaCollapsedInfo(toSide);
+
   if (!silent) {
     showToast(`Synchronized Model ${toSide} to same provider as Model ${fromSide} (${PROVIDER_PRESETS[fromProvider]?.name || fromProvider})`, 'success');
   }
@@ -3239,6 +3403,7 @@ function swapArenaConfigs() {
   if (elements.arenaTpsA) elements.arenaTpsA.textContent = tpsB;
   if (elements.arenaTokensA) elements.arenaTokensA.textContent = tokB;
   updateArenaChipsSelection('A');
+  updateArenaCollapsedInfo('A');
 
   // Set B with A
   if (elements.arenaModelBProvider) elements.arenaModelBProvider.value = provA;
@@ -3253,6 +3418,7 @@ function swapArenaConfigs() {
   if (elements.arenaTpsB) elements.arenaTpsB.textContent = tpsA;
   if (elements.arenaTokensB) elements.arenaTokensB.textContent = tokA;
   updateArenaChipsSelection('B');
+  updateArenaCollapsedInfo('B');
 
   saveAllState();
   showToast('Swapped Model A and Model B configurations', 'info');
@@ -3555,6 +3721,9 @@ async function runArenaTest() {
       modelA,
       modelB
     );
+
+    // Auto-collapse configurations and shared query panel when results arrive
+    autoCollapseArenaAfterResults();
   } finally {
     state.isArenaExecuting = false;
     state.activeArenaAbortA = null;

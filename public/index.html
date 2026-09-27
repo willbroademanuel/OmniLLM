@@ -554,12 +554,30 @@
 
         <!-- MODE 2: A/B Arena Dual Model Mode -->
         <div id="arenaModeView" class="mode-view">
-          <div class="arena-prompt-panel">
-            <div class="arena-panel-header">
-              <span class="section-title">Shared A/B Test Query</span>
-              <span class="field-hint">Sent concurrently to Model A and Model B</span>
+          <div class="arena-prompt-panel" id="arenaPromptPanel">
+            <div class="arena-panel-header" id="arenaPromptHeader">
+              <div class="arena-panel-header-left">
+                <button type="button" class="btn-arena-collapse" id="arenaCollapsePromptBtn" title="Collapse Shared Query Panel" aria-label="Toggle Shared Query Panel" aria-expanded="true">
+                  <svg class="arena-chevron-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="6 9 12 15 18 9"></polyline>
+                  </svg>
+                </button>
+                <span class="section-title">Shared A/B Test Query</span>
+                <div class="arena-prompt-collapsed-pill" id="arenaPromptCollapsedPill" style="display: none;" title="Click to expand and edit query">
+                  <span class="prompt-pill-quote">“</span>
+                  <span class="prompt-pill-text" id="arenaPromptPillText"></span>
+                  <span class="prompt-pill-badge">Click to Edit</span>
+                </div>
+              </div>
+              <div class="arena-panel-header-right">
+                <span class="field-hint" id="arenaPromptHint">Sent concurrently to Model A and Model B</span>
+                <button type="button" class="btn-mini-rerun" id="arenaMiniRerunBtn" style="display: none;" title="Re-run comparison with current query">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+                  <span>Re-run</span>
+                </button>
+              </div>
             </div>
-            <div class="arena-input-row">
+            <div class="arena-input-row" id="arenaPromptInputRow">
               <textarea id="arenaPromptInput" placeholder="Enter prompt to run simultaneously against Model A and Model B... (Press Ctrl+Enter)" rows="3">Compare the architectural advantages of Rust vs Go for high-throughput distributed microservices.</textarea>
               <button type="button" id="runArenaBtn" class="btn-primary btn-arena-run">
                 <span>Run A/B Comparison</span>
@@ -613,8 +631,14 @@
             <div class="arena-card" id="arenaCardA">
               <div class="arena-header">
                 <div class="arena-model-badge">
+                  <button type="button" class="btn-arena-collapse" id="arenaCollapseCardA" title="Collapse Model A Configuration" aria-label="Toggle Model A Configuration" aria-expanded="true">
+                    <svg class="arena-chevron-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                      <polyline points="6 9 12 15 18 9"></polyline>
+                    </svg>
+                  </button>
                   <span class="tag-letter">A</span>
                   <span class="arena-model-name" id="arenaModelAName">Model A</span>
+                  <span class="arena-collapsed-info" id="arenaCollapsedInfoA" style="display: none;" title="Click to expand configuration"></span>
                 </div>
                 <div class="arena-header-controls">
                   <button type="button" class="btn-arena-pill" id="arenaPullFromSidebarABtn" title="Pull active configuration from Playground sidebar">↓ Sidebar</button>
@@ -657,7 +681,15 @@
                   <div class="arena-config-row">
                     <div class="arena-field-group flex-1">
                       <label for="arenaKeyA">API Key (Override)</label>
-                      <input type="password" id="arenaKeyA" class="arena-input" placeholder="Inherited from sidebar if blank" autocomplete="off">
+                      <div class="input-with-button">
+                        <input type="password" id="arenaKeyA" class="arena-input" placeholder="Inherited from sidebar if blank" autocomplete="off">
+                        <button type="button" id="toggleArenaKeyA" class="icon-toggle-btn" title="Toggle visibility" aria-label="Toggle Model A API Key visibility">
+                          <svg id="eyeIconArenaA" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                            <circle cx="12" cy="12" r="3"></circle>
+                          </svg>
+                        </button>
+                      </div>
                     </div>
                     <div class="arena-field-group flex-1">
                       <label for="arenaUrlA">Base URL (Override)</label>
@@ -687,8 +719,14 @@
             <div class="arena-card" id="arenaCardB">
               <div class="arena-header">
                 <div class="arena-model-badge">
+                  <button type="button" class="btn-arena-collapse" id="arenaCollapseCardB" title="Collapse Model B Configuration" aria-label="Toggle Model B Configuration" aria-expanded="true">
+                    <svg class="arena-chevron-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                      <polyline points="6 9 12 15 18 9"></polyline>
+                    </svg>
+                  </button>
                   <span class="tag-letter">B</span>
                   <span class="arena-model-name" id="arenaModelBName">Model B</span>
+                  <span class="arena-collapsed-info" id="arenaCollapsedInfoB" style="display: none;" title="Click to expand configuration"></span>
                 </div>
                 <div class="arena-header-controls">
                   <button type="button" class="btn-arena-pill" id="arenaPullFromSidebarBBtn" title="Pull active configuration from Playground sidebar">↓ Sidebar</button>
@@ -731,7 +769,15 @@
                   <div class="arena-config-row">
                     <div class="arena-field-group flex-1">
                       <label for="arenaKeyB">API Key (Override / Saved)</label>
-                      <input type="password" id="arenaKeyB" class="arena-input" placeholder="Saved or custom API key" autocomplete="off">
+                      <div class="input-with-button">
+                        <input type="password" id="arenaKeyB" class="arena-input" placeholder="Saved or custom API key" autocomplete="off">
+                        <button type="button" id="toggleArenaKeyB" class="icon-toggle-btn" title="Toggle visibility" aria-label="Toggle Model B API Key visibility">
+                          <svg id="eyeIconArenaB" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                            <circle cx="12" cy="12" r="3"></circle>
+                          </svg>
+                        </button>
+                      </div>
                     </div>
                     <div class="arena-field-group flex-1">
                       <label for="arenaUrlB">Base URL (Override)</label>
