@@ -3,10 +3,12 @@ const path = require('path');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-// Bind to loopback by default: this server is an open HTTP proxy that forwards to any URL,
-// so exposing it to the LAN (or to other websites via permissive CORS) lets others use it.
-// Set HOST=0.0.0.0 explicitly if you really want LAN access.
-const HOST = process.env.HOST || '127.0.0.1';
+// Locally, bind to loopback: this server is an open HTTP proxy that forwards to any URL, so
+// exposing it to the LAN lets others use it. Hosting platforms (Render sets RENDER=true) must
+// bind 0.0.0.0 or their port scan fails and the deploy never goes live.
+// Override either way with HOST.
+const IS_HOSTED = Boolean(process.env.RENDER || process.env.NODE_ENV === 'production');
+const HOST = process.env.HOST || (IS_HOSTED ? '0.0.0.0' : '127.0.0.1');
 
 // No CORS middleware on purpose: the UI is served from this same origin, and refusing
 // cross-origin requests stops arbitrary web pages from driving the proxy.
