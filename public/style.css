@@ -3176,3 +3176,126 @@ pre:hover .btn-copy-code {
   color: var(--text-muted);
   font-size: 0.82rem;
 }
+
+/* ======================================================== */
+/* v4.8 Audit Fixes: missing states, shared notices, a11y    */
+/* ======================================================== */
+
+/* Arena per-model status badge (was referenced in JS but never styled) */
+.badge-status {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  background-color: var(--status-idle-bg);
+  color: var(--status-idle);
+  white-space: nowrap;
+}
+.badge-status.loading,
+.badge-status.streaming {
+  background-color: var(--status-warning-bg);
+  color: var(--status-warning);
+  animation: pulse 1.5s infinite;
+}
+.badge-status.success { background-color: var(--status-success-bg); color: var(--status-success); }
+.badge-status.warning { background-color: var(--status-warning-bg); color: var(--status-warning); }
+.badge-status.error { background-color: var(--status-error-bg); color: var(--status-error); }
+
+/* Warning toasts (missing-key notices are warnings, not errors) */
+.toast.toast-warning { border-left: 3px solid var(--status-warning); }
+
+/* Shared in-output notices (stopped / interrupted) */
+.stopped-notice {
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  font-style: italic;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-medium);
+}
+.stopped-notice.is-error { color: var(--status-error); }
+
+/* Arena error / empty boxes (replaces inline styles) */
+.arena-error-box {
+  color: var(--status-error);
+  background-color: var(--status-error-bg);
+  border: 1px solid var(--status-error);
+  padding: 14px;
+  margin-top: 8px;
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.arena-error-box.muted {
+  color: var(--text-muted);
+  background-color: var(--bg-card-subtle);
+  border: 1px dashed var(--border-medium);
+}
+.arena-error-title { font-weight: 600; margin-bottom: 4px; }
+.arena-error-meta { font-size: 0.74rem; color: var(--text-secondary); margin-top: 6px; }
+.arena-error-hint { margin-top: 6px; color: var(--accent-primary); }
+
+/* Chat: errors, retry, pending, plain user text */
+.chat-error-msg {
+  color: var(--status-error);
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+}
+.chat-error-hint { color: var(--text-secondary); font-size: 0.78rem; margin-top: 4px; }
+.btn-chat-retry { margin-top: 10px; }
+.chat-plain-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-attached-image-missing { font-size: 0.75rem; color: var(--text-muted); font-style: italic; margin-bottom: 6px; }
+.chat-bubble-row.is-error .chat-bubble { border-color: var(--status-error); }
+#chatInputText { resize: none; max-height: 220px; overflow-y: auto; }
+
+/* Reasoning tab: dot when thinking tokens arrived while viewing another tab */
+.tab-btn.has-content::after {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 6px;
+  vertical-align: middle;
+  border-radius: 50%;
+  background-color: var(--accent-primary);
+}
+
+/* History rows are now real buttons (keyboard reachable) with a prompt preview */
+button.history-item {
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  font-size: 0.72rem;
+  color: inherit;
+  gap: 8px;
+}
+button.history-item:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 1px; }
+.history-main { display: flex; flex-direction: column; min-width: 0; gap: 2px; }
+.history-prompt {
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 160px;
+}
+.history-header .history-count { margin-left: 6px; }
+#clearHistoryBtn:disabled { opacity: 0.4; cursor: default; }
+
+/* Inline SVG attach icons */
+.attach-icon { vertical-align: middle; flex-shrink: 0; }
+.btn-chat-attach { display: inline-flex; align-items: center; justify-content: center; }
+
+/* Respect reduced-motion preferences */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

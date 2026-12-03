@@ -1,12 +1,16 @@
 const express = require('express');
-const cors = require('cors');
 const path = require('path');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+// Bind to loopback by default: this server is an open HTTP proxy that forwards to any URL,
+// so exposing it to the LAN (or to other websites via permissive CORS) lets others use it.
+// Set HOST=0.0.0.0 explicitly if you really want LAN access.
+const HOST = process.env.HOST || '127.0.0.1';
 
-app.use(cors());
-app.use(express.json({ limit: '10mb' }));
+// No CORS middleware on purpose: the UI is served from this same origin, and refusing
+// cross-origin requests stops arbitrary web pages from driving the proxy.
+app.use(express.json({ limit: '25mb' }));
 app.use(express.static(path.join(__dirname, 'public'), {
   etag: false,
   maxAge: 0,
@@ -171,7 +175,9 @@ function filterAndSortModels(provider, rawList) {
  * Model Detection Route - queries local or remote /models endpoint with loaded/on-disk awareness
  */
 app.get('/api/models', async (req, res) => {
-  const { provider = 'custom', baseUrl = '', apiKey = '' } = req.query;
+  const { provider = 'custom', baseUrl = '' } = req.query;
+  // Prefer the header so keys never end up in URLs; query param kept for backward compatibility.
+  const apiKey = req.get('x-omni-api-key') || req.query.apiKey || '';
   let url = (baseUrl || '').trim().replace(/\/+$/, '');
   if (!url) {
     url = DEFAULT_BASE_URLS[provider] || DEFAULT_BASE_URLS.custom;
@@ -698,6 +704,11 @@ app.post('/api/chat', async (req, res) => {
     }
   } catch (err) {
     const latency = Date.now() - startTime;
+    if (res.headersSent) {
+      // Streaming already started: report in-band instead of trying to set a status code
+      sseWrite(res, { error: friendlyStreamError(err) });
+      return res.end();
+    }
     if (err.name === 'AbortError' || err.message?.startsWith('TIMEOUT_')) {
       const isTimeout = err.message?.startsWith('TIMEOUT_');
       const sec = isTimeout ? parseInt(err.message.split('_')[1], 10) / 1000 : null;
@@ -731,90 +742,186 @@ app.post('/api/chat', async (req, res) => {
 });
 
 /**
- * Handler for Anthropic Messages API
+ * Shared helpers
  */
-async function handleAnthropicRequest(req, res, config) {
-  const { provider, baseUrl, apiKey, model, messages, temperature, maxTokens, stream, customHeaders, tools, startTime } = config;
+function toNumberOr(value, fallback) {
+  if (value === '' || value === null || value === undefined) return fallback;
+  const n = Number(value);
+  return Number.isNaN(n) ? fallback : n;
+}
 
-  const endpoint = resolveChatEndpoint(baseUrl, provider || 'claude');
+function sseWrite(res, obj) {
+  if (!res.writableEnded) res.write(`data: ${JSON.stringify(obj)}\n\n`);
+}
 
-  // Anthropic requires separating system message from conversation messages
-  let systemPrompt = undefined;
-  const filteredMessages = [];
+function friendlyStreamError(err) {
+  const msg = err?.message || String(err || 'Stream error');
+  if (msg.startsWith('TIMEOUT_')) {
+    return `Request timed out after ${parseInt(msg.split('_')[1], 10) / 1000}s.`;
+  }
+  if (err?.name === 'AbortError') return 'Request was cancelled.';
+  return msg;
+}
+
+/**
+ * OpenAI-format -> Anthropic-format converters, so the UI can speak one dialect
+ * (OpenAI tools, tool_calls and role:"tool" messages) to every provider.
+ */
+function toAnthropicTools(tools) {
+  return tools.map(t => {
+    if (t && t.type === 'function' && t.function) {
+      return {
+        name: t.function.name,
+        description: t.function.description || '',
+        input_schema: t.function.parameters || { type: 'object', properties: {} }
+      };
+    }
+    return t; // Already Anthropic-shaped
+  });
+}
+
+function toAnthropicToolChoice(choice) {
+  if (!choice) return undefined;
+  if (choice === 'auto') return { type: 'auto' };
+  if (choice === 'required') return { type: 'any' };
+  if (choice === 'none') return { type: 'none' };
+  if (typeof choice === 'object' && choice.function?.name) return { type: 'tool', name: choice.function.name };
+  return choice;
+}
+
+function toAnthropicBlocks(content) {
+  if (content === null || content === undefined) return [];
+  if (typeof content === 'string') return content ? [{ type: 'text', text: content }] : [];
+  if (!Array.isArray(content)) return [{ type: 'text', text: JSON.stringify(content) }];
+  return content.map(part => {
+    if (typeof part === 'string') return { type: 'text', text: part };
+    if (part.type === 'text') return { type: 'text', text: part.text || '' };
+    if (part.type === 'image_url' && part.image_url?.url) {
+      const url = part.image_url.url;
+      const match = url.match(/^data:([^;]+);base64,(.+)$/);
+      if (match) {
+        return { type: 'image', source: { type: 'base64', media_type: match[1], data: match[2] } };
+      }
+      return { type: 'image', source: { type: 'url', url } };
+    }
+    return part;
+  }).filter(b => !(b.type === 'text' && !b.text)); // Anthropic rejects empty text blocks
+}
+
+function toAnthropicMessages(messages) {
+  let system;
+  const out = [];
+  const push = (role, blocks) => {
+    if (blocks.length === 0) return;
+    const last = out[out.length - 1];
+    if (last && last.role === role) {
+      last.content.push(...blocks); // Anthropic requires alternating roles: merge consecutive turns
+    } else {
+      out.push({ role, content: blocks });
+    }
+  };
 
   for (const msg of messages) {
-    if (msg.role === 'system') {
-      systemPrompt = (systemPrompt ? systemPrompt + '\n\n' : '') + (typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content));
-    } else if (msg.role === 'user' || msg.role === 'assistant') {
-      let content = msg.content;
-      // Convert OpenAI-style multimodal image_url to Anthropic base64 source format
-      if (Array.isArray(content)) {
-        content = content.map(part => {
-          if (part.type === 'text') return { type: 'text', text: part.text };
-          if (part.type === 'image_url' && part.image_url?.url) {
-            const url = part.image_url.url;
-            const match = url.match(/^data:([^;]+);base64,(.+)$/);
-            if (match) {
-              return {
-                type: 'image',
-                source: {
-                  type: 'base64',
-                  media_type: match[1],
-                  data: match[2]
-                }
-              };
-            }
-          }
-          return part;
-        });
+    if (msg.role === 'system' || msg.role === 'developer') {
+      const text = typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content);
+      system = (system ? system + '\n\n' : '') + text;
+    } else if (msg.role === 'user') {
+      push('user', toAnthropicBlocks(msg.content));
+    } else if (msg.role === 'assistant') {
+      const blocks = toAnthropicBlocks(msg.content);
+      for (const tc of msg.tool_calls || []) {
+        let input = tc.function?.arguments ?? {};
+        if (typeof input === 'string') {
+          try { input = JSON.parse(input || '{}'); } catch { input = { raw: input }; }
+        }
+        blocks.push({ type: 'tool_use', id: tc.id, name: tc.function?.name, input });
       }
-      filteredMessages.push({
-        role: msg.role,
-        content
-      });
+      push('assistant', blocks);
+    } else if (msg.role === 'tool') {
+      push('user', [{
+        type: 'tool_result',
+        tool_use_id: msg.tool_call_id,
+        content: typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content)
+      }]);
     }
   }
 
-  // Ensure first message is user role
-  if (filteredMessages.length === 0 || filteredMessages[0].role !== 'user') {
-    filteredMessages.unshift({ role: 'user', content: 'Hello' });
+  // Collapse single text blocks back to plain strings for maximum proxy compatibility
+  for (const m of out) {
+    if (m.content.length === 1 && m.content[0].type === 'text') m.content = m.content[0].text;
   }
+
+  if (out.length === 0 || out[0].role !== 'user') {
+    out.unshift({ role: 'user', content: 'Hello' });
+  }
+  return { system, messages: out };
+}
+
+/**
+ * Handler for Anthropic Messages API
+ */
+async function handleAnthropicRequest(req, res, config) {
+  const { provider, baseUrl, apiKey, model, messages, temperature, maxTokens, stream, customHeaders, tools, toolChoice, topP, stop, startTime } = config;
+
+  const endpoint = resolveChatEndpoint(baseUrl, provider || 'claude');
+  const converted = toAnthropicMessages(messages);
 
   const payload = {
     model: model.trim(),
-    messages: filteredMessages,
-    max_tokens: Number(maxTokens) || 2048,
-    temperature: Number(temperature) ?? 0.7,
+    messages: converted.messages,
+    max_tokens: toNumberOr(maxTokens, 2048) || 2048,
+    // Anthropic accepts temperature in [0, 1]; the UI slider goes to 2
+    temperature: Math.min(1, Math.max(0, toNumberOr(temperature, 0.7))),
     stream: Boolean(stream)
   };
 
-  if (systemPrompt) {
-    payload.system = systemPrompt;
+  if (converted.system) payload.system = converted.system;
+  if (topP !== undefined && topP !== '' && topP !== null) payload.top_p = toNumberOr(topP, 1);
+  if (Array.isArray(stop)) {
+    const seqs = stop.filter(s => typeof s === 'string' && s.trim());
+    if (seqs.length > 0) payload.stop_sequences = seqs;
   }
-
   if (tools && Array.isArray(tools) && tools.length > 0) {
-    payload.tools = tools;
+    payload.tools = toAnthropicTools(tools);
+    const tc = toAnthropicToolChoice(toolChoice);
+    if (tc) payload.tool_choice = tc;
   }
 
   const cleanKey = (apiKey || '').trim();
   const headers = {
     'content-type': 'application/json',
-    'x-api-key': cleanKey,
     'anthropic-version': '2023-06-01',
     ...customHeaders
   };
+  if (cleanKey) headers['x-api-key'] = cleanKey;
 
-  // Support custom Anthropic-compatible proxies that require standard Bearer authorization
-  if (cleanKey && !headers['authorization']) {
+  // Custom Anthropic-compatible proxies often expect Bearer auth. The official API does not,
+  // so only add it for custom endpoints.
+  const hasAuthHeader = Object.keys(headers).some(k => k.toLowerCase() === 'authorization');
+  if (provider === 'custom_anthropic' && cleanKey && !hasAuthHeader) {
     headers['authorization'] = `Bearer ${cleanKey}`;
   }
 
-  const response = await fetch(endpoint, {
+  const doFetch = () => fetch(endpoint, {
     method: 'POST',
     headers,
     body: JSON.stringify(payload),
     signal: config.signal
   });
+
+  let response = await doFetch();
+  let errorData = null;
+
+  // Self-heal: some Claude models refuse temperature and top_p together
+  if (response.status === 400 && payload.top_p !== undefined) {
+    errorData = await response.json().catch(() => null);
+    const errStr = JSON.stringify(errorData || '').toLowerCase();
+    if (errStr.includes('top_p')) {
+      delete payload.top_p;
+      response = await doFetch();
+      errorData = null;
+    }
+  }
 
   const latency = Date.now() - startTime;
   const responseHeaders = {};
@@ -823,11 +930,9 @@ async function handleAnthropicRequest(req, res, config) {
   });
 
   if (!response.ok) {
-    let errorData = null;
-    try {
-      errorData = await response.json();
-    } catch {
-      errorData = await response.text();
+    if (!errorData) {
+      const rawText = await response.text().catch(() => '');
+      try { errorData = JSON.parse(rawText); } catch { errorData = rawText; }
     }
     return res.status(response.status).json({
       success: false,
@@ -847,12 +952,53 @@ async function handleAnthropicRequest(req, res, config) {
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
 
-    // Notify client of initial response headers and status
-    res.write(`data: ${JSON.stringify({ init: true, status: response.status, headers: responseHeaders, upstreamHeaders: responseHeaders })}\n\n`);
+    sseWrite(res, { init: true, status: response.status, headers: responseHeaders, upstreamHeaders: responseHeaders, endpoint });
 
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
+    let inputTokens = 0;
+
+    const handleEvent = (parsed) => {
+      switch (parsed.type) {
+        case 'message_start':
+          inputTokens = parsed.message?.usage?.input_tokens || 0;
+          break;
+        case 'content_block_start':
+          if (parsed.content_block?.type === 'tool_use') {
+            // Re-emit as OpenAI-style tool_call deltas so the client has one code path
+            sseWrite(res, {
+              tool_calls: [{
+                index: parsed.index,
+                id: parsed.content_block.id,
+                type: 'function',
+                function: { name: parsed.content_block.name, arguments: '' }
+              }]
+            });
+          }
+          break;
+        case 'content_block_delta': {
+          const d = parsed.delta || {};
+          if (d.type === 'thinking_delta' && d.thinking) {
+            sseWrite(res, { reasoning: d.thinking });
+          } else if (d.type === 'input_json_delta') {
+            sseWrite(res, { tool_calls: [{ index: parsed.index, function: { arguments: d.partial_json || '' } }] });
+          } else if (d.text) {
+            sseWrite(res, { text: d.text });
+          }
+          break;
+        }
+        case 'message_delta':
+          if (parsed.usage) {
+            const out = parsed.usage.output_tokens || 0;
+            sseWrite(res, { usage: { prompt_tokens: inputTokens, completion_tokens: out, total_tokens: inputTokens + out } });
+          }
+          break;
+        case 'error':
+          sseWrite(res, { error: parsed.error?.message || 'Upstream stream error' });
+          break;
+      }
+    };
 
     try {
       while (true) {
@@ -868,30 +1014,19 @@ async function handleAnthropicRequest(req, res, config) {
           if (!trimmed.startsWith('data:')) continue;
           const dataStr = trimmed.slice(5).trim();
           if (!dataStr || dataStr === '[DONE]') continue;
-
           try {
-            const parsed = JSON.parse(dataStr);
-            if (parsed.type === 'content_block_delta') {
-              if (parsed.delta?.type === 'thinking_delta' && parsed.delta?.thinking) {
-                res.write(`data: ${JSON.stringify({ reasoning: parsed.delta.thinking })}\n\n`);
-              } else if (parsed.delta?.text) {
-                res.write(`data: ${JSON.stringify({ text: parsed.delta.text })}\n\n`);
-              }
-            } else if (parsed.type === 'message_delta' && parsed.usage) {
-              res.write(`data: ${JSON.stringify({ usage: parsed.usage })}\n\n`);
-            }
+            handleEvent(JSON.parse(dataStr));
           } catch {
             // Ignore parse errors on partial frames
           }
         }
       }
 
-      res.write(`data: ${JSON.stringify({ done: true, latency: Date.now() - startTime })}\n\n`);
-      res.end();
+      sseWrite(res, { done: true, latency: Date.now() - startTime });
     } catch (streamErr) {
-      res.write(`data: ${JSON.stringify({ error: streamErr.message })}\n\n`);
-      res.end();
+      sseWrite(res, { error: friendlyStreamError(streamErr) });
     }
+    res.end();
     return;
   }
 
@@ -980,10 +1115,10 @@ async function handleOpenAICompatibleRequest(req, res, config) {
 
   if (isReasoning) {
     // OpenAI o1/o3 reasoning models enforce max_completion_tokens and forbid max_tokens/temperature/top_p
-    payload.max_completion_tokens = Number(maxTokens) || 2048;
+    payload.max_completion_tokens = toNumberOr(maxTokens, 2048) || 2048;
   } else {
-    payload.temperature = Number(temperature) ?? 0.7;
-    payload.max_tokens = Number(maxTokens) || 2048;
+    payload.temperature = toNumberOr(temperature, 0.7);
+    payload.max_tokens = toNumberOr(maxTokens, 2048) || 2048;
     if (topP !== undefined && topP !== '' && topP !== null) {
       payload.top_p = Number(topP);
     }
@@ -1003,6 +1138,11 @@ async function handleOpenAICompatibleRequest(req, res, config) {
   }
   if (stop && stop.length > 0) {
     payload.stop = stop;
+  }
+  if (stream) {
+    // Ask for a final usage chunk so streamed runs report real token counts instead of
+    // word-count estimates. Stripped automatically below if the server rejects it.
+    payload.stream_options = { include_usage: true };
   }
 
   const headers = {
@@ -1026,22 +1166,25 @@ async function handleOpenAICompatibleRequest(req, res, config) {
   // Self-healing automatic parameter reconciliation:
   // If endpoint returns HTTP 400 due to parameter constraints (e.g. max_tokens vs max_completion_tokens, temperature),
   // automatically reconcile parameters and retry transparently!
-  if (!response.ok && response.status === 400) {
-    try {
-      errorData = await response.json();
-    } catch {
-      try {
-        errorData = await response.text();
-      } catch {}
-    }
+  if (!response.ok && (response.status === 400 || response.status === 422)) {
+    // Read as text first: calling .json() then .text() on the same body fails ("body used already")
+    const rawText = await response.text().catch(() => '');
+    try { errorData = JSON.parse(rawText); } catch { errorData = rawText; }
 
-    const errStr = (
+    const errStr = String(
       errorData?.error?.message ||
       errorData?.message ||
-      (typeof errorData === 'string' ? errorData : '')
+      errorData?.detail ||
+      (typeof errorData === 'string' ? errorData : JSON.stringify(errorData || ''))
     ).toLowerCase();
 
     let retryNeeded = false;
+
+    // Reconciliation 0: Strip stream_options for servers that don't support it
+    if (payload.stream_options && /stream_options|include_usage|extra (inputs|fields)|unrecognized|unknown (field|parameter)/.test(errStr)) {
+      delete payload.stream_options;
+      retryNeeded = true;
+    }
 
     // Reconciliation 1: Swap max_tokens -> max_completion_tokens
     if (errStr.includes('max_completion_tokens') && payload.max_tokens !== undefined) {
@@ -1077,11 +1220,8 @@ async function handleOpenAICompatibleRequest(req, res, config) {
       });
 
       if (!response.ok) {
-        try {
-          errorData = await response.json();
-        } catch {
-          errorData = await response.text();
-        }
+        const retryText = await response.text().catch(() => '');
+        try { errorData = JSON.parse(retryText); } catch { errorData = retryText; }
       } else {
         errorData = null;
       }
@@ -1096,11 +1236,8 @@ async function handleOpenAICompatibleRequest(req, res, config) {
 
   if (!response.ok) {
     if (!errorData) {
-      try {
-        errorData = await response.json();
-      } catch {
-        errorData = await response.text();
-      }
+      const rawText = await response.text().catch(() => '');
+      try { errorData = JSON.parse(rawText); } catch { errorData = rawText; }
     }
     return res.status(response.status).json({
       success: false,
@@ -1120,8 +1257,8 @@ async function handleOpenAICompatibleRequest(req, res, config) {
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
 
-    // Notify client of initial response headers and status
-    res.write(`data: ${JSON.stringify({ init: true, status: response.status, headers: responseHeaders, upstreamHeaders: responseHeaders })}\n\n`);
+    // Notify client of initial response headers, status and the resolved endpoint
+    sseWrite(res, { init: true, status: response.status, headers: responseHeaders, upstreamHeaders: responseHeaders, endpoint });
 
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
@@ -1140,13 +1277,15 @@ async function handleOpenAICompatibleRequest(req, res, config) {
           const trimmed = line.trim();
           if (!trimmed.startsWith('data:')) continue;
           const dataStr = trimmed.slice(5).trim();
-          if (dataStr === '[DONE]') {
-            res.write(`data: ${JSON.stringify({ done: true, latency: Date.now() - startTime })}\n\n`);
-            continue;
-          }
+          // [DONE] is not forwarded: a single done event is sent after the upstream closes
+          if (!dataStr || dataStr === '[DONE]') continue;
 
           try {
             const parsed = JSON.parse(dataStr);
+            if (parsed.error) {
+              sseWrite(res, { error: parsed.error.message || JSON.stringify(parsed.error) });
+              continue;
+            }
             const delta = parsed.choices?.[0]?.delta || parsed.choices?.[0]?.message;
             let deltaText = '';
             if (typeof delta?.content === 'string') {
@@ -1161,30 +1300,21 @@ async function handleOpenAICompatibleRequest(req, res, config) {
             const toolCalls = delta?.tool_calls || null;
             const usage = parsed.usage || null;
 
-            if (reasoningText) {
-              res.write(`data: ${JSON.stringify({ reasoning: reasoningText })}\n\n`);
-            }
-            if (deltaText) {
-              res.write(`data: ${JSON.stringify({ text: deltaText })}\n\n`);
-            }
-            if (toolCalls) {
-              res.write(`data: ${JSON.stringify({ tool_calls: toolCalls })}\n\n`);
-            }
-            if (usage) {
-              res.write(`data: ${JSON.stringify({ usage })}\n\n`);
-            }
+            if (reasoningText) sseWrite(res, { reasoning: reasoningText });
+            if (deltaText) sseWrite(res, { text: deltaText });
+            if (toolCalls) sseWrite(res, { tool_calls: toolCalls });
+            if (usage) sseWrite(res, { usage });
           } catch {
             // Ignore parse errors on raw chunk
           }
         }
       }
 
-      res.write(`data: ${JSON.stringify({ done: true, latency: Date.now() - startTime })}\n\n`);
-      res.end();
+      sseWrite(res, { done: true, latency: Date.now() - startTime });
     } catch (streamErr) {
-      res.write(`data: ${JSON.stringify({ error: streamErr.message })}\n\n`);
-      res.end();
+      sseWrite(res, { error: friendlyStreamError(streamErr) });
     }
+    res.end();
     return;
   }
 
@@ -1215,6 +1345,7 @@ async function handleOpenAICompatibleRequest(req, res, config) {
   });
 }
 
-app.listen(PORT, () => {
-  console.log(`OmniLLM Studio running at http://localhost:${PORT}`);
+app.listen(PORT, HOST, () => {
+  const shownHost = HOST === '0.0.0.0' ? 'localhost' : HOST;
+  console.log(`OmniLLM Studio running at http://${shownHost}:${PORT}`);
 });

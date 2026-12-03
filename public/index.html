@@ -8,9 +8,11 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet">
   <link rel="icon" type="image/png" href="favicon.png">
-  <link rel="stylesheet" href="style.css?v=4.7">
-  <!-- Marked.js for markdown rendering -->
-  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <link rel="stylesheet" href="style.css?v=4.8">
+  <!-- Marked.js for markdown rendering (pinned: unpinned CDN URLs can change under you) -->
+  <script src="https://cdn.jsdelivr.net/npm/marked@15.0.12/marked.min.js"></script>
+  <!-- DOMPurify sanitizes rendered model output before it touches the DOM -->
+  <script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.4/dist/purify.min.js"></script>
   <!-- Highlight.js for code syntax highlighting -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
@@ -29,9 +31,9 @@
 
       <!-- Workspace Mode Switcher -->
       <div class="mode-switcher" role="tablist" aria-label="Studio Mode">
-        <button type="button" class="mode-btn active" data-mode="playground">Playground</button>
-        <button type="button" class="mode-btn" data-mode="arena">A/B Arena</button>
-        <button type="button" class="mode-btn" data-mode="chat">Chat Thread</button>
+        <button type="button" class="mode-btn active" data-mode="playground" role="tab" aria-selected="true" aria-controls="playgroundModeView" title="Playground (Alt+1)">Playground</button>
+        <button type="button" class="mode-btn" data-mode="arena" role="tab" aria-selected="false" aria-controls="arenaModeView" tabindex="-1" title="A/B Arena (Alt+2)">A/B Arena</button>
+        <button type="button" class="mode-btn" data-mode="chat" role="tab" aria-selected="false" aria-controls="chatModeView" tabindex="-1" title="Chat Thread (Alt+3)">Chat Thread</button>
       </div>
 
       <div class="header-status">
@@ -48,7 +50,6 @@
             <option value="theme-espresso">Creamy Espresso</option>
           </select>
         </div>
-        <button id="clearHistoryBtn" class="btn-ghost" title="Clear test history">Clear History</button>
       </div>
     </header>
 
@@ -289,8 +290,8 @@
           <!-- Test History Section -->
           <div class="history-section">
             <div class="history-header">
-              <span>Recent Tests</span>
-              <span class="history-count" id="historyCount">0</span>
+              <span>Recent Tests <span class="history-count" id="historyCount">0</span></span>
+              <button type="button" id="clearHistoryBtn" class="btn-text" title="Clear test history">Clear</button>
             </div>
             <div class="history-list" id="historyList">
               <div class="empty-history">No tests executed yet</div>
@@ -360,14 +361,14 @@
                   <span id="charCount">14 chars</span>
                   <label class="btn-attach-image" title="Attach an image for vision models (PNG, JPG, WebP)">
                     <input type="file" id="imageFileInput" accept="image/*" style="display: none;">
-                    <span class="attach-icon">📷</span>
+                    <svg class="attach-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="4"></circle></svg>
                     <span>Attach Image</span>
                   </label>
-                  <span class="key-hint-badge">Ctrl + Enter</span>
+                  <span class="key-hint-badge" title="Ctrl+Enter sends, Esc stops">Ctrl + Enter</span>
                 </div>
                 <div class="action-buttons">
                   <button type="button" id="clearPromptBtn" class="btn-secondary">Clear</button>
-                  <button type="button" id="stopPromptBtn" class="btn-stop" style="display: none;" title="Cancel ongoing request">
+                  <button type="button" id="stopPromptBtn" class="btn-stop" style="display: none;" title="Cancel ongoing request (Esc)">
                     <span class="stop-icon">■</span>
                     <span>Stop</span>
                   </button>
@@ -424,7 +425,7 @@
                 </div>
                 <div class="output-content markdown-body" id="renderedOutput">
                   <div class="placeholder-state">
-                    <p>Ready to test. Select your provider, paste your API key and model name, then click <strong>"Test: What is life?"</strong> or <strong>"Send Request"</strong>.</p>
+                    <p>Ready to test. Pick a provider, paste your API key, choose a model (or click <strong>Detect Models</strong>), then press <strong>Send Request</strong> or <strong>Ctrl+Enter</strong>.</p>
                   </div>
                 </div>
               </div>
@@ -570,7 +571,7 @@
                 </div>
               </div>
               <div class="arena-panel-header-right">
-                <span class="field-hint" id="arenaPromptHint">Sent concurrently to Model A and Model B</span>
+                <span class="field-hint" id="arenaPromptHint">Sent to both models with the sidebar's system prompt and parameters</span>
                 <button type="button" class="btn-mini-rerun" id="arenaMiniRerunBtn" style="display: none;" title="Re-run comparison with current query">
                   <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
                   <span>Re-run</span>
@@ -641,8 +642,6 @@
                   <span class="arena-collapsed-info" id="arenaCollapsedInfoA" style="display: none;" title="Click to expand configuration"></span>
                 </div>
                 <div class="arena-header-controls">
-                  <button type="button" class="btn-arena-pill" id="arenaPullFromSidebarABtn" title="Pull active configuration from Playground sidebar">↓ Sidebar</button>
-                  <button type="button" class="btn-arena-pill" id="arenaSameAsBBtn" title="Copy Provider, URL & Key from Model B">Same as B</button>
                   <button type="button" class="btn-arena-pill commit" id="arenaPushToSidebarABtn" title="Commit and push this Model A configuration back to Playground sidebar">Push to Sidebar ↑</button>
                   <button type="button" class="btn-arena-advanced" id="arenaToggleAdvancedA" title="Endpoint & Auth Overrides">⚙ Auth/URL</button>
                   <span class="badge-status idle" id="arenaStatusA">IDLE</span>
@@ -729,8 +728,6 @@
                   <span class="arena-collapsed-info" id="arenaCollapsedInfoB" style="display: none;" title="Click to expand configuration"></span>
                 </div>
                 <div class="arena-header-controls">
-                  <button type="button" class="btn-arena-pill" id="arenaPullFromSidebarBBtn" title="Pull active configuration from Playground sidebar">↓ Sidebar</button>
-                  <button type="button" class="btn-arena-pill" id="arenaSameAsABtn" title="Copy Provider, URL & Key from Model A">Same as A</button>
                   <button type="button" class="btn-arena-pill commit" id="arenaPushToSidebarBBtn" title="Commit and push this Model B configuration back to Playground sidebar">Push to Sidebar ↑</button>
                   <button type="button" class="btn-arena-advanced" id="arenaToggleAdvancedB" title="Endpoint & Auth Overrides">⚙ Auth/URL</button>
                   <span class="badge-status idle" id="arenaStatusB">IDLE</span>
@@ -825,7 +822,7 @@
                 <span id="chatSystemText" class="pill-text">Default assistant prompt</span>
               </div>
               <div class="empty-chat-state" id="emptyChatPlaceholder">
-                <p>No messages in conversation. Type your opening prompt below to test multi-turn conversation and context retention.</p>
+                <p>No messages yet. Type an opening prompt below to test multi-turn context retention. This thread uses the provider, model, system prompt and parameters from the sidebar.</p>
               </div>
             </div>
 
@@ -841,11 +838,11 @@
                 </div>
               </div>
               <div class="composer-input-row">
-                <label class="btn-chat-attach" title="Attach image to chat message">
+                <label class="btn-chat-attach" title="Attach image to chat message" aria-label="Attach image">
                   <input type="file" id="chatImageFileInput" accept="image/*" style="display: none;">
-                  <span>📷</span>
+                  <svg class="attach-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="4"></circle></svg>
                 </label>
-                <textarea id="chatInputText" placeholder="Reply to model... (Press Enter to send, Shift+Enter for new line)" rows="2"></textarea>
+                <textarea id="chatInputText" placeholder="Message the model... (Enter to send, Shift+Enter for a new line, Esc to stop)" rows="2"></textarea>
                 <button type="button" id="chatSendBtn" class="btn-primary btn-chat-send">
                   <span>Send</span>
                 </button>
@@ -966,6 +963,6 @@
     </div>
   </dialog>
 
-  <script src="app.js?v=4.7"></script>
+  <script src="app.js?v=4.8"></script>
 </body>
 </html>

@@ -178,6 +178,7 @@ const elements = {
   maxTokensValue: document.getElementById('maxTokensValue'),
   jsonModeToggle: document.getElementById('jsonModeToggle'),
   seedInput: document.getElementById('seedInput'),
+  seedValue: document.getElementById('seedValue'),
   stopInput: document.getElementById('stopInput'),
   streamToggle: document.getElementById('streamToggle'),
   timeoutSelect: document.getElementById('timeoutSelect'),
@@ -379,6 +380,8 @@ document.addEventListener('DOMContentLoaded', () => {
   initArenaMode();
   initMultimodalVision();
   initToolModal();
+  initKeyboardShortcuts();
+  loadHistory();
   updateProviderUI(state.provider, true);
   checkServerHealth();
 
@@ -511,7 +514,7 @@ function loadSavedPreferences() {
       }
       if (config.stop !== undefined && elements.stopInput) {
         elements.stopInput.value = Array.isArray(config.stop) ? config.stop.join(', ') : (config.stop || '');
-        state.stop = elements.stopInput.value ? elements.stopInput.value.split(',').map(s => s.trim()).filter(Boolean) : [];
+        state.stop = parseStopSequences(elements.stopInput.value);
       }
       if (config.maxTokens !== undefined) {
         state.maxTokens = config.maxTokens;
@@ -652,23 +655,6 @@ function bindEventListeners() {
     saveAllState();
   });
 
-  // Toggle Password Visibility Helper
-  function setupPasswordToggle(buttonEl, inputEl) {
-    if (!buttonEl || !inputEl) return;
-    const eyeOpenSvg = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>`;
-    const eyeOffSvg = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>`;
-
-    buttonEl.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const isPassword = inputEl.getAttribute('type') === 'password';
-      inputEl.setAttribute('type', isPassword ? 'text' : 'password');
-      buttonEl.classList.toggle('revealed', isPassword);
-      buttonEl.title = isPassword ? 'Hide API key' : 'Show API key';
-      buttonEl.innerHTML = isPassword ? eyeOffSvg : eyeOpenSvg;
-    });
-  }
-
   // Sidebar Password Visibility
   setupPasswordToggle(elements.toggleKeyVisibilityBtn, elements.apiKeyInput);
 
@@ -677,9 +663,6 @@ function bindEventListeners() {
     state.model = e.target.value;
     updateModelChipSelection();
     updateCurlPreview();
-    if (elements.arenaModelAName) {
-      elements.arenaModelAName.textContent = state.model || 'Model A (Primary)';
-    }
     debouncedSaveState();
   });
 
@@ -773,8 +756,7 @@ function bindEventListeners() {
   // Stop Sequences Input
   if (elements.stopInput) {
     elements.stopInput.addEventListener('input', (e) => {
-      const val = e.target.value.trim();
-      state.stop = val ? val.split(',').map(s => s.trim()).filter(Boolean) : [];
+      state.stop = parseStopSequences(e.target.value);
       debouncedSaveState();
       updateCodeSnippets();
     });
@@ -814,7 +796,7 @@ function bindEventListeners() {
       elements.systemPromptInput.value = val;
       state.systemPrompt = val;
       if (elements.chatSystemText) {
-        elements.chatSystemText.textContent = val ? (val.length > 60 ? val.slice(0, 60) + '...' : sys) : 'Default assistant prompt';
+        elements.chatSystemText.textContent = val ? (val.length > 60 ? val.slice(0, 60) + '...' : val) : 'Default assistant prompt';
       }
       updateCodeSnippets();
       saveAllState();
@@ -919,13 +901,6 @@ function bindEventListeners() {
     copyToClipboard(text, 'JSON copied to clipboard');
   });
 
-  if (elements.copyCurlBtn && elements.curlViewer) {
-    elements.copyCurlBtn.addEventListener('click', () => {
-      const text = elements.curlViewer.textContent;
-      copyToClipboard(text, 'cURL command copied to clipboard');
-    });
-  }
-
   if (elements.copyHeadersBtn) {
     elements.copyHeadersBtn.addEventListener('click', () => {
       if (!state.lastUpstreamHeaders) {
@@ -938,9 +913,11 @@ function bindEventListeners() {
 
   // Clear History
   elements.clearHistoryBtn.addEventListener('click', () => {
+    if (state.history.length === 0) return;
     state.history = [];
+    saveHistory();
     renderHistory();
-    showToast('History cleared', 'info');
+    showToast('Test history cleared', 'info');
   });
 }
 
@@ -967,7 +944,10 @@ function switchMode(targetMode, silent = false) {
   const modeViews = document.querySelectorAll('.mode-view');
 
   modeButtons.forEach(b => {
-    b.classList.toggle('active', b.getAttribute('data-mode') === targetMode);
+    const isActive = b.getAttribute('data-mode') === targetMode;
+    b.classList.toggle('active', isActive);
+    b.setAttribute('aria-selected', String(isActive));
+    b.tabIndex = isActive ? 0 : -1;
   });
   modeViews.forEach(v => {
     v.classList.toggle('active', v.id === `${targetMode}ModeView`);
@@ -983,6 +963,46 @@ function switchMode(targetMode, silent = false) {
   if (!silent) {
     saveAllState();
   }
+}
+
+// One consistent set of shortcuts across all modes:
+//   Esc        stop the running request in the current mode (closes drawers first)
+//   Alt+1/2/3  switch to Playground / Arena / Chat
+//   Ctrl+Enter send (Playground & Arena), Enter send (Chat)
+function initKeyboardShortcuts() {
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      const overlayOpen = document.querySelector('.slide-drawer.open') || elements.toolMockModal?.open;
+      if (overlayOpen) return; // Drawer/modal handlers take Esc first
+      if (state.currentMode === 'playground' && state.isExecuting) {
+        stopActiveExecution();
+      } else if (state.currentMode === 'arena' && state.isArenaExecuting) {
+        runArenaTest(); // Acts as stop while running
+      } else if (state.currentMode === 'chat' && state.isChatExecuting) {
+        stopChatGeneration();
+        showToast('Chat generation stopped', 'info');
+      }
+      return;
+    }
+    if (e.altKey && !e.ctrlKey && !e.metaKey && ['1', '2', '3'].includes(e.key)) {
+      e.preventDefault();
+      switchMode(['playground', 'arena', 'chat'][Number(e.key) - 1]);
+      const focusTarget = { playground: elements.userPromptInput, arena: elements.arenaPromptInput, chat: elements.chatInputText }[state.currentMode];
+      focusTarget?.focus();
+    }
+  });
+
+  // Arrow-key navigation between mode tabs (standard tablist behaviour)
+  const tabs = [...document.querySelectorAll('.mode-btn')];
+  tabs.forEach((tab, i) => {
+    tab.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+      e.preventDefault();
+      const next = tabs[(i + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+      switchMode(next.getAttribute('data-mode'));
+      next.focus();
+    });
+  });
 }
 
 // ----------------------------------------------------
@@ -1309,9 +1329,6 @@ function updateProviderUI(providerKey, isInitialLoad = false) {
   // Update code snippets preview
   updateCodeSnippets();
 
-  if (elements.arenaModelAName) {
-    elements.arenaModelAName.textContent = state.model || 'Model A (Primary)';
-  }
 
   // If local provider (LM Studio or Ollama), probe server connectivity
   if (providerKey === 'lmstudio' || providerKey === 'ollama') {
@@ -1423,9 +1440,6 @@ function renderModelChips(models) {
       state.model = modelId;
       updateModelChipSelection();
       updateCodeSnippets();
-      if (elements.arenaModelAName) {
-        elements.arenaModelAName.textContent = modelId;
-      }
       saveAllState();
     });
     elements.modelChipsContainer.appendChild(chip);
@@ -1711,8 +1725,8 @@ async function detectModelsFromServer() {
   btn.disabled = true;
 
   try {
-    const url = `/api/models?provider=${encodeURIComponent(provider)}&baseUrl=${encodeURIComponent(baseUrl)}&apiKey=${encodeURIComponent(apiKey)}`;
-    const res = await fetch(url);
+    const url = `/api/models?provider=${encodeURIComponent(provider)}&baseUrl=${encodeURIComponent(baseUrl)}`;
+    const res = await fetch(url, { headers: { 'x-omni-api-key': apiKey } });
     const data = await res.json();
 
     if (!res.ok || !data.success) {
@@ -1743,9 +1757,6 @@ async function detectModelsFromServer() {
       state.model = targetModelId;
       updateModelChipSelection();
       updateCodeSnippets();
-      if (elements.arenaModelAName) {
-        elements.arenaModelAName.textContent = targetModelId;
-      }
       saveAllState();
     }
 
@@ -1785,6 +1796,9 @@ async function detectModelsFromServer() {
 // Request Execution & Stop Handling (Playground)
 // ----------------------------------------------------
 function stopActiveExecution() {
+  if (!state.isExecuting) return;
+  state.stopRequested = true;
+
   if (state.latencyTimer) {
     clearInterval(state.latencyTimer);
     state.latencyTimer = null;
@@ -1815,19 +1829,28 @@ function stopActiveExecution() {
     if (!elements.renderedOutput.textContent.trim() || isPlaceholder) {
       renderErrorOutput('[Execution stopped by user]');
     } else {
-      const existingNotice = elements.renderedOutput.querySelector('.stopped-notice');
-      if (!existingNotice) {
-        const notice = document.createElement('div');
-        notice.className = 'stopped-notice';
-        notice.style.cssText = 'color: var(--text-muted); font-size: 0.8rem; margin-top: 10px; font-style: italic; border-top: 1px dashed var(--border-default); padding-top: 8px;';
-        notice.textContent = '[Stream terminated by user]';
-        elements.renderedOutput.appendChild(notice);
-      }
+      appendOutputNotice('[Stream terminated by user]');
     }
   }
 
   setExecutionState(false);
   showToast('Execution stopped by user', 'info');
+}
+
+function appendOutputNotice(text, isError = false) {
+  if (!elements.renderedOutput || elements.renderedOutput.querySelector('.stopped-notice')) return;
+  const notice = document.createElement('div');
+  notice.className = 'stopped-notice' + (isError ? ' is-error' : '');
+  notice.textContent = text;
+  elements.renderedOutput.appendChild(notice);
+}
+
+const KEY_REQUIRED_PROVIDERS = ['openai', 'claude', 'gemini', 'deepseek', 'groq', 'openrouter'];
+
+function flashInput(inputEl) {
+  if (!inputEl) return;
+  inputEl.classList.add('input-highlight');
+  setTimeout(() => inputEl.classList.remove('input-highlight'), 2000);
 }
 
 async function executePromptRequest() {
@@ -1843,433 +1866,366 @@ async function executePromptRequest() {
   const modelName = elements.modelInput ? elements.modelInput.value.trim() : '';
   if (!modelName) {
     showToast('Please enter or select a model name', 'error');
-    if (elements.modelInput) elements.modelInput.focus();
+    if (elements.modelInput) {
+      elements.modelInput.focus();
+      flashInput(elements.modelInput);
+    }
     return;
   }
 
   const apiKey = elements.apiKeyInput ? elements.apiKeyInput.value.trim() : '';
   const provider = state.provider;
 
-  if (['openai', 'claude', 'gemini', 'deepseek', 'groq', 'openrouter'].includes(provider) && !apiKey) {
-    showToast(`Note: ${PROVIDER_PRESETS[provider]?.name || provider} requires an API key. Testing without key may return 401.`, 'error');
+  if (KEY_REQUIRED_PROVIDERS.includes(provider) && !apiKey) {
+    showToast(`${PROVIDER_PRESETS[provider]?.name || provider} usually needs an API key. Sending anyway; expect a 401.`, 'warning');
+    flashInput(elements.apiKeyInput);
   }
 
+  const userContent = state.attachedImage && state.attachedImage.dataUrl
+    ? [
+        { type: 'text', text: promptText },
+        { type: 'image_url', image_url: { url: state.attachedImage.dataUrl } }
+      ]
+    : promptText;
+  const messages = withSystemPrompt([{ role: 'user', content: userContent }]);
+
+  const requestBody = buildChatRequest({
+    provider,
+    baseUrl: elements.baseUrlInput ? elements.baseUrlInput.value.trim() : '',
+    apiKey,
+    model: modelName,
+    messages,
+    stream: state.stream
+  });
+
+  state.lastToolCalls = null;
+  state.lastRequestMessages = messages;
+  await runPlaygroundRequest(requestBody, promptText, 'REQUESTING...');
+}
+
+// Shared runner for the initial request and tool follow-ups
+async function runPlaygroundRequest(requestBody, promptText, statusLabel) {
   const abortController = new AbortController();
   state.activeAbortController = abortController;
-
+  state.stopRequested = false;
   setExecutionState(true);
 
   const startTime = Date.now();
+  const modelName = requestBody.model;
+
+  updateStatusBadge('loading', statusLabel);
+  if (elements.latencyValue) elements.latencyValue.textContent = 'Measuring...';
+  if (elements.tokensValue) elements.tokensValue.textContent = '-- / --';
+  if (elements.totalTokensValue) elements.totalTokensValue.textContent = '--';
+  if (elements.tpsValue) elements.tpsValue.textContent = '-- TPS';
+  if (elements.renderedOutput) {
+    elements.renderedOutput.innerHTML = '<div class="placeholder-state"><p>Connecting to endpoint and awaiting response...</p></div>';
+  }
+  if (elements.reasoningOutput) {
+    elements.reasoningOutput.innerHTML = '<div class="placeholder-state"><p>Awaiting reasoning or thinking tokens...</p></div>';
+  }
+  if (elements.reasoningTabBtn) elements.reasoningTabBtn.classList.remove('has-content');
+  if (elements.rawJsonViewer) elements.rawJsonViewer.textContent = '// Awaiting payload...';
+  if (elements.headersViewerContainer) {
+    elements.headersViewerContainer.innerHTML = '<div class="placeholder-state"><p>Capturing upstream HTTP response headers...</p></div>';
+  }
+  ['statPromptTokens', 'statCompletionTokens', 'statTotalTokens', 'statTps', 'statTtft', 'statEstimatedCost'].forEach(k => {
+    if (elements[k]) elements[k].textContent = '--';
+  });
+
+  if (state.latencyTimer) clearInterval(state.latencyTimer);
+  const latencyTimer = setInterval(() => {
+    if (elements.latencyValue) elements.latencyValue.textContent = `${Date.now() - startTime} ms`;
+  }, 50);
+  state.latencyTimer = latencyTimer;
+  const { signal } = abortController;
 
   try {
-    updateStatusBadge('loading', 'REQUESTING...');
-    if (elements.latencyValue) elements.latencyValue.textContent = 'Measuring...';
-    if (elements.tokensValue) elements.tokensValue.textContent = '-- / --';
-    if (elements.totalTokensValue) elements.totalTokensValue.textContent = '--';
-    if (elements.tpsValue) elements.tpsValue.textContent = '-- TPS';
-
-    if (elements.renderedOutput) {
-      elements.renderedOutput.innerHTML = '<div class="placeholder-state"><p>Connecting to endpoint and awaiting response stream...</p></div>';
-    }
-    if (elements.reasoningOutput) {
-      elements.reasoningOutput.innerHTML = '<div class="placeholder-state"><p>Awaiting reasoning or thinking tokens...</p></div>';
-    }
-    if (elements.rawJsonViewer) elements.rawJsonViewer.textContent = '// Awaiting payload...';
-    if (elements.headersViewerContainer) {
-      elements.headersViewerContainer.innerHTML = '<div class="placeholder-state"><p>Capturing upstream HTTP response headers...</p></div>';
-    }
-
-    if (elements.statPromptTokens) elements.statPromptTokens.textContent = '--';
-    if (elements.statCompletionTokens) elements.statCompletionTokens.textContent = '--';
-    if (elements.statTps) elements.statTps.textContent = '--';
-    if (elements.statTtft) elements.statTtft.textContent = '--';
-
-    if (state.latencyTimer) clearInterval(state.latencyTimer);
-    state.latencyTimer = setInterval(() => {
-      if (elements.latencyValue) elements.latencyValue.textContent = `${Date.now() - startTime} ms`;
-    }, 50);
-
-    // Prepare payload
-    const messages = [];
-    if (state.systemPrompt && state.systemPrompt.trim()) {
-      messages.push({ role: 'system', content: state.systemPrompt.trim() });
-    }
-
-    // Multimodal support: if image is attached, send vision array format
-    if (state.attachedImage && state.attachedImage.dataUrl) {
-      messages.push({
-        role: 'user',
-        content: [
-          { type: 'text', text: promptText },
-          { type: 'image_url', image_url: { url: state.attachedImage.dataUrl } }
-        ]
-      });
-    } else {
-      messages.push({ role: 'user', content: promptText });
-    }
-
-    const requestBody = {
-      provider,
-      baseUrl: elements.baseUrlInput ? elements.baseUrlInput.value.trim() : '',
-      apiKey,
-      model: modelName,
-      messages,
-      temperature: state.temperature,
-      maxTokens: state.maxTokens,
-      stream: state.stream,
-      timeout: state.timeout > 0 ? state.timeout * 1000 : 0
-    };
-
-    if (state.topP !== undefined && state.topP !== 1.0) {
-      requestBody.topP = state.topP;
-    }
-    if (state.seed !== null && state.seed !== '') {
-      requestBody.seed = Number(state.seed);
-    }
-    if (state.stop && state.stop.length > 0) {
-      requestBody.stop = state.stop;
-    }
-    if (state.jsonMode) {
-      requestBody.responseFormat = { type: 'json_object' };
-    }
-
-    // Attach custom headers if defined
-    if (Object.keys(state.customHeaders).length > 0) {
-      requestBody.customHeaders = state.customHeaders;
-      requestBody.headers = state.customHeaders;
-    }
-
-    // Attach tools if enabled and valid
-    if (state.toolsEnabled && state.toolsSchema) {
-      try {
-        requestBody.tools = JSON.parse(state.toolsSchema);
-      } catch {
-        // Ignore if parse fails
-      }
-    }
-
     const response = await fetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(requestBody),
-      signal: abortController.signal
+      signal
     });
 
     const isSSE = response.headers.get('content-type')?.includes('text/event-stream');
-
     if (isSSE && response.ok) {
-      await handleStreamResponse(response, startTime, promptText);
+      await handleStreamResponse(response, startTime, promptText, modelName, signal);
     } else {
-      await handleJsonResponse(response, startTime, promptText);
+      await handleJsonResponse(response, startTime, promptText, modelName);
     }
   } catch (err) {
-    if (state.latencyTimer) {
-      clearInterval(state.latencyTimer);
-      state.latencyTimer = null;
-    }
     const finalLatency = Date.now() - startTime;
+    if (signal.aborted && state.activeAbortController && state.activeAbortController !== abortController) {
+      return; // A newer run owns the UI now
+    }
     if (elements.latencyValue) elements.latencyValue.textContent = `${finalLatency} ms`;
 
-    if (err.name === 'AbortError') {
-      updateStatusBadge('error', 'STOPPED');
-      renderErrorOutput(`[Execution stopped by user or timed out after ${state.timeout}s]`);
-      showToast('Request was cancelled', 'info');
-      logHistoryItem({
-        prompt: promptText,
-        model: modelName,
-        status: 'STOPPED',
-        statusCode: 499,
-        latency: finalLatency,
-        success: false
-      });
+    if (err.name === 'AbortError' || signal.aborted) {
+      // stopActiveExecution already updated the UI; just record it
+      logHistoryItem({ prompt: promptText, model: modelName, status: 'STOPPED', statusCode: 499, latency: finalLatency, success: false });
     } else {
       updateStatusBadge('error', 'CLIENT ERROR');
-      renderErrorOutput(`Network or Client Error: ${err.message}`);
-      logHistoryItem({
-        prompt: promptText,
-        model: modelName,
-        status: 'ERR',
-        statusCode: 0,
-        latency: finalLatency,
-        success: false
-      });
+      renderErrorOutput(`Network or Client Error: ${err.message}\n\nIs the OmniLLM server still running?`);
+      logHistoryItem({ prompt: promptText, model: modelName, status: 'ERR', statusCode: 0, latency: finalLatency, success: false });
       showToast(`Execution failed: ${err.message}`, 'error');
+      checkServerHealth();
     }
   } finally {
-    if (state.latencyTimer) {
-      clearInterval(state.latencyTimer);
-      state.latencyTimer = null;
+    clearInterval(latencyTimer);
+    if (state.latencyTimer === latencyTimer) state.latencyTimer = null;
+    // Only reset shared state if this run still owns it (Stop may have let a new run start)
+    if (state.activeAbortController === abortController) {
+      state.activeReader = null;
+      state.activeAbortController = null;
+      setExecutionState(false);
     }
-    state.activeReader = null;
-    state.activeAbortController = null;
-    setExecutionState(false);
   }
 }
 
+// Token counts, TPS and cost for a finished Playground run (real usage or estimate)
+function applyPlaygroundMetrics({ usage, promptText, outputText, latency, ttft, modelName }) {
+  const norm = normalizeUsage(usage);
+  const estimated = !norm || (norm.prompt === 0 && norm.completion === 0);
+  const promptTokens = estimated ? estimateTokens(promptText) : norm.prompt;
+  const completionTokens = estimated ? estimateTokens(outputText) : norm.completion;
+  const totalTokens = estimated ? promptTokens + completionTokens : norm.total;
+  const mark = estimated ? '~' : '';
+
+  if (elements.tokensValue) elements.tokensValue.textContent = `${mark}${promptTokens} / ${mark}${completionTokens}`;
+  if (elements.totalTokensValue) elements.totalTokensValue.textContent = `${mark}${totalTokens}`;
+  if (elements.statPromptTokens) elements.statPromptTokens.textContent = `${mark}${promptTokens}`;
+  if (elements.statCompletionTokens) elements.statCompletionTokens.textContent = `${mark}${completionTokens}`;
+  if (elements.statTotalTokens) elements.statTotalTokens.textContent = `${mark}${totalTokens}`;
+
+  const costInfo = calculateCost(state.provider, modelName, promptTokens, completionTokens);
+  if (elements.statEstimatedCost) elements.statEstimatedCost.textContent = costInfo.costFormatted;
+  if (elements.statCostTier) {
+    elements.statCostTier.textContent = estimated ? `${costInfo.tier} - estimated, provider sent no usage` : costInfo.tier;
+  }
+
+  // Decode speed excludes time-to-first-token when we know it
+  const decodeSec = Math.max(0.05, (latency - (ttft || 0)) / 1000);
+  const tps = (completionTokens / decodeSec).toFixed(1);
+  if (elements.tpsValue) elements.tpsValue.textContent = `${tps} TPS`;
+  if (elements.statTps) elements.statTps.textContent = `${tps} TPS`;
+  if (elements.statTtft && ttft !== null && ttft !== undefined) elements.statTtft.textContent = `${ttft} ms`;
+  return { tps: Number(tps), promptTokens, completionTokens, estimated };
+}
+
 // Handle Server-Sent Events (Streaming)
-async function handleStreamResponse(response, startTime, promptText) {
+async function handleStreamResponse(response, startTime, promptText, modelName, signal) {
   updateStatusBadge('loading', 'STREAMING...');
   if (elements.renderedOutput) elements.renderedOutput.innerHTML = '';
 
-  const reader = response.body.getReader();
-  state.activeReader = reader;
-  const decoder = new TextDecoder();
   let accumulatedText = '';
   let accumulatedReasoning = '';
   let usageData = null;
   let finalLatency = 0;
-  let buffer = '';
   let ttft = null;
+  let endpoint = null;
+  let streamError = null;
+  const toolAcc = createToolCallAccumulator();
+  const textRenderer = createFrameRenderer(renderMarkdown);
+  const reasoningRenderer = createFrameRenderer(renderReasoning);
+
+  const markFirstToken = () => {
+    if (ttft === null) {
+      ttft = Date.now() - startTime;
+      if (elements.statTtft) elements.statTtft.textContent = `${ttft} ms`;
+    }
+  };
 
   try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() || '';
-
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed.startsWith('data:')) continue;
-        const jsonStr = trimmed.slice(5).trim();
-        if (!jsonStr) continue;
-
-        try {
-          const payload = JSON.parse(jsonStr);
-
-          // Capture upstream headers from init event
-          const streamHeaders = payload.upstreamHeaders || payload.headers;
-          if (streamHeaders) {
-            state.lastUpstreamHeaders = streamHeaders;
-            renderResponseHeaders(streamHeaders);
-          }
-
-          // Capture tool calls from stream
-          if (payload.tool_calls && payload.tool_calls.length > 0) {
-            state.lastToolCalls = payload.tool_calls;
-            renderToolCalls(payload.tool_calls);
-          }
-
-          // Capture reasoning / thinking
-          if (payload.reasoning) {
-            accumulatedReasoning += payload.reasoning;
-            renderReasoning(accumulatedReasoning);
-          }
-
-          // Capture content token
-          if (payload.text) {
-            if (ttft === null) {
-              ttft = Date.now() - startTime;
-              if (elements.statTtft) elements.statTtft.textContent = `${ttft} ms`;
-            }
-            accumulatedText += payload.text;
-            renderMarkdown(accumulatedText);
-          }
-
-          if (payload.usage) {
-            usageData = payload.usage;
-          }
-          if (payload.done) {
-            finalLatency = payload.latency || (Date.now() - startTime);
-          }
-          if (payload.error) {
-            throw new Error(payload.error);
-          }
-        } catch (e) {
-          // Ignore parse errors on individual SSE chunks
+    await readSSEStream(response, (payload) => {
+      if (payload.init) {
+        endpoint = payload.endpoint || null;
+        const streamHeaders = payload.upstreamHeaders || payload.headers;
+        if (streamHeaders) {
+          state.lastUpstreamHeaders = streamHeaders;
+          renderResponseHeaders(streamHeaders);
         }
+        return;
       }
-    }
+      if (payload.tool_calls) {
+        markFirstToken();
+        toolAcc.add(payload.tool_calls);
+      }
+      if (payload.reasoning) {
+        markFirstToken();
+        accumulatedReasoning += payload.reasoning;
+        reasoningRenderer.schedule(accumulatedReasoning);
+      }
+      if (payload.text) {
+        markFirstToken();
+        accumulatedText += payload.text;
+        textRenderer.schedule(accumulatedText);
+      }
+      if (payload.usage) usageData = payload.usage;
+      if (payload.done) finalLatency = payload.latency || (Date.now() - startTime);
+    }, (reader) => { state.activeReader = reader; });
+  } catch (err) {
+    if (!signal?.aborted) streamError = err;
   } finally {
     if (state.latencyTimer) {
       clearInterval(state.latencyTimer);
       state.latencyTimer = null;
     }
-    if (state.activeReader === reader) {
-      state.activeReader = null;
-    }
   }
 
   finalLatency = finalLatency || (Date.now() - startTime);
-  if (elements.latencyValue) elements.latencyValue.textContent = `${finalLatency} ms`;
-  updateStatusBadge('success', '200 OK (STREAM)');
 
-  // Calculate Tokens & TPS Speed
-  let completionTokens = 0;
-  let promptTokens = 0;
-
-  if (usageData) {
-    updateTokensUI(usageData);
-    promptTokens = usageData.prompt_tokens ?? usageData.input_tokens ?? 0;
-    completionTokens = usageData.completion_tokens ?? usageData.output_tokens ?? 0;
-  } else {
-    completionTokens = Math.max(1, Math.ceil(accumulatedText.split(/\s+/).filter(Boolean).length * 1.3));
-    promptTokens = Math.max(1, Math.ceil(promptText.split(/\s+/).filter(Boolean).length * 1.3));
-    if (elements.tokensValue) elements.tokensValue.textContent = `${promptTokens} / ${completionTokens}`;
-    if (elements.totalTokensValue) elements.totalTokensValue.textContent = `${promptTokens + completionTokens}`;
+  // Stopped: keep the partial output stopActiveExecution already annotated, don't claim success
+  if (signal?.aborted) {
+    textRenderer.cancel();
+    reasoningRenderer.cancel();
+    logHistoryItem({ prompt: promptText, model: modelName, status: 'STOPPED', statusCode: 499, latency: finalLatency, success: false, content: accumulatedText });
+    return;
   }
 
-  if (elements.statPromptTokens) elements.statPromptTokens.textContent = promptTokens;
-  if (elements.statCompletionTokens) elements.statCompletionTokens.textContent = completionTokens;
+  textRenderer.flush();
+  reasoningRenderer.flush();
+  if (elements.latencyValue) elements.latencyValue.textContent = `${finalLatency} ms`;
 
-  // Throughput Calculation
-  const decodeDurationSec = Math.max(0.05, (finalLatency - (ttft || 0)) / 1000);
-  const tps = (completionTokens / decodeDurationSec).toFixed(1);
-  if (elements.tpsValue) elements.tpsValue.textContent = `${tps} TPS`;
-  if (elements.statTps) elements.statTps.textContent = `${tps} TPS`;
+  const toolCalls = toolAcc.list();
+  if (toolCalls.length > 0) {
+    state.lastToolCalls = toolCalls;
+    renderToolCalls(toolCalls);
+  } else if (!accumulatedText && !streamError) {
+    renderMarkdown(accumulatedReasoning ? '_(No final answer; see the Reasoning tab)_' : '_(Empty content returned)_');
+  }
 
-  // Update Raw JSON Viewer
+  const metrics = applyPlaygroundMetrics({
+    usage: usageData,
+    promptText,
+    outputText: accumulatedText + ' ' + accumulatedReasoning,
+    latency: finalLatency,
+    ttft,
+    modelName
+  });
+
   if (elements.rawJsonViewer) {
     elements.rawJsonViewer.textContent = JSON.stringify({
-      success: true,
-      model: state.model,
+      success: !streamError,
+      model: modelName,
+      endpoint,
       streamedContent: accumulatedText,
       reasoning: accumulatedReasoning || undefined,
+      tool_calls: toolCalls.length ? toolCalls : undefined,
+      error: streamError ? streamError.message : undefined,
       latencyMs: finalLatency,
       ttftMs: ttft,
-      tps: Number(tps),
+      tps: metrics.tps,
       usage: usageData,
       upstreamHeaders: state.lastUpstreamHeaders
     }, null, 2);
   }
 
-  // Update Diagnostic metadata
-  updateDiagnosticDetails(200, 'Streaming SSE', finalLatency);
+  if (streamError) {
+    updateStatusBadge('error', 'STREAM ERROR');
+    if (accumulatedText) {
+      appendOutputNotice(`[Stream interrupted: ${streamError.message}]`, true);
+    } else {
+      renderErrorOutput(`Stream error from ${state.provider}:\n\n${streamError.message}`);
+    }
+    updateDiagnosticDetails(200, 'Streaming SSE (interrupted)', finalLatency, endpoint);
+    logHistoryItem({ prompt: promptText, model: modelName, status: 'STREAM ERR', statusCode: 200, latency: finalLatency, success: false, content: accumulatedText, error: streamError.message });
+    showToast(`Stream error: ${streamError.message.slice(0, 80)}`, 'error');
+    return;
+  }
 
-  // Record History
-  logHistoryItem({
-    prompt: promptText,
-    model: state.model,
-    status: '200 OK',
-    statusCode: 200,
-    latency: finalLatency,
-    success: true,
-    content: accumulatedText
-  });
-
-  showToast('Response received successfully', 'success');
+  updateStatusBadge('success', '200 OK (STREAM)');
+  updateDiagnosticDetails(200, 'Streaming SSE', finalLatency, endpoint);
+  logHistoryItem({ prompt: promptText, model: modelName, status: '200 OK', statusCode: 200, latency: finalLatency, success: true, content: accumulatedText });
+  showToast(toolCalls.length ? 'Model requested a tool call' : 'Response received successfully', 'success');
 }
 
 // Handle non-streaming JSON response
-async function handleJsonResponse(response, startTime, promptText) {
+async function handleJsonResponse(response, startTime, promptText, modelName) {
   if (state.latencyTimer) {
     clearInterval(state.latencyTimer);
     state.latencyTimer = null;
   }
-  const data = await response.json().catch(() => ({ error: 'Unable to parse server JSON response' }));
+  const data = await response.json().catch(() => ({ error: `Unable to parse server response (HTTP ${response.status})` }));
   const latency = data.latency || (Date.now() - startTime);
   if (elements.latencyValue) elements.latencyValue.textContent = `${latency} ms`;
 
-  // Display raw JSON
   if (elements.rawJsonViewer) elements.rawJsonViewer.textContent = JSON.stringify(data, null, 2);
 
-  // Capture upstream headers
   const respHeaders = data.upstreamHeaders || data.headers;
   if (respHeaders) {
     state.lastUpstreamHeaders = respHeaders;
     renderResponseHeaders(respHeaders);
   }
 
-  // Capture reasoning
   if (data.reasoning) {
     renderReasoning(data.reasoning);
   }
 
-  // Capture tool calls
-  if (data.tool_calls && data.tool_calls.length > 0) {
-    state.lastToolCalls = data.tool_calls;
-    renderToolCalls(data.tool_calls);
-  }
-
   if (response.ok && data.success) {
     updateStatusBadge('success', `${data.status || 200} OK`);
-    renderMarkdown(data.content || '(Empty content returned)');
-    
-    let completionTokens = 0;
-    let promptTokens = 0;
-
-    if (data.usage) {
-      updateTokensUI(data.usage);
-      promptTokens = data.usage.prompt_tokens ?? data.usage.input_tokens ?? 0;
-      completionTokens = data.usage.completion_tokens ?? data.usage.output_tokens ?? 0;
-    } else {
-      completionTokens = Math.max(1, Math.ceil((data.content || '').split(/\s+/).filter(Boolean).length * 1.3));
-      promptTokens = Math.max(1, Math.ceil(promptText.split(/\s+/).filter(Boolean).length * 1.3));
-      if (elements.tokensValue) elements.tokensValue.textContent = `${promptTokens} / ${completionTokens}`;
-      if (elements.totalTokensValue) elements.totalTokensValue.textContent = `${promptTokens + completionTokens}`;
+    const hasTools = Array.isArray(data.tool_calls) && data.tool_calls.length > 0;
+    if (data.content) {
+      renderMarkdown(data.content);
+    } else if (elements.renderedOutput) {
+      if (hasTools) elements.renderedOutput.innerHTML = '';
+      else renderMarkdown(data.reasoning ? '_(No final answer; see the Reasoning tab)_' : '_(Empty content returned)_');
+    }
+    // Render tool calls after the text, otherwise the markdown render would wipe them
+    if (hasTools) {
+      state.lastToolCalls = data.tool_calls;
+      renderToolCalls(data.tool_calls);
     }
 
-    if (elements.statPromptTokens) elements.statPromptTokens.textContent = promptTokens;
-    if (elements.statCompletionTokens) elements.statCompletionTokens.textContent = completionTokens;
-
-    const tps = (completionTokens / Math.max(0.1, latency / 1000)).toFixed(1);
-    if (elements.tpsValue) elements.tpsValue.textContent = `${tps} TPS`;
-    if (elements.statTps) elements.statTps.textContent = `${tps} TPS`;
-
-    updateDiagnosticDetails(data.status || 200, 'Non-Streaming JSON', latency);
-
-    logHistoryItem({
-      prompt: promptText,
-      model: data.model || state.model,
-      status: `${data.status || 200} OK`,
-      statusCode: data.status || 200,
+    applyPlaygroundMetrics({
+      usage: data.usage,
+      promptText,
+      outputText: (data.content || '') + ' ' + (data.reasoning || ''),
       latency,
-      success: true,
-      content: data.content
+      ttft: null,
+      modelName: data.model || modelName
     });
 
-    showToast('Response completed successfully', 'success');
+    updateDiagnosticDetails(data.status || 200, 'Non-Streaming JSON', latency, data.endpoint);
+    logHistoryItem({ prompt: promptText, model: data.model || modelName, status: `${data.status || 200} OK`, statusCode: data.status || 200, latency, success: true, content: data.content });
+    showToast(hasTools ? 'Model requested a tool call' : 'Response completed successfully', 'success');
   } else {
     const statusCode = data.status || response.status;
     updateStatusBadge('error', `ERROR ${statusCode}`);
     const errorMessage = data.error || data.statusText || 'Unknown error occurred.';
-    renderErrorOutput(`HTTP ${statusCode} Error from ${state.provider}:\n\n${errorMessage}\n\nEndpoint: ${data.endpoint || (elements.baseUrlInput ? elements.baseUrlInput.value : '')}`);
-    updateDiagnosticDetails(statusCode, 'Error Response', latency);
-
-    logHistoryItem({
-      prompt: promptText,
-      model: state.model,
-      status: `ERR ${statusCode}`,
-      statusCode,
-      latency,
-      success: false,
-      error: errorMessage
-    });
-
-    showToast(`Error ${statusCode}: ${errorMessage.slice(0, 60)}...`, 'error');
+    renderErrorOutput(`HTTP ${statusCode} Error from ${state.provider}:\n\n${errorMessage}\n\nEndpoint: ${data.endpoint || (elements.baseUrlInput ? elements.baseUrlInput.value : '')}${errorHint(statusCode, errorMessage)}`);
+    updateDiagnosticDetails(statusCode, 'Error Response', latency, data.endpoint);
+    logHistoryItem({ prompt: promptText, model: modelName, status: `ERR ${statusCode}`, statusCode, latency, success: false, error: errorMessage });
+    showToast(`Error ${statusCode}: ${String(errorMessage).slice(0, 80)}`, 'error');
   }
 }
 
-// Markdown parser & renderer with syntax highlighting and pre-block copy buttons
+// Actionable next step for the most common failures
+function errorHint(statusCode, message) {
+  const msg = String(message || '').toLowerCase();
+  if (statusCode === 401 || statusCode === 403 || msg.includes('api key') || msg.includes('unauthorized')) {
+    return '\n\nHint: check the API key for this provider in the sidebar.';
+  }
+  if (statusCode === 404 || msg.includes('model_not_found') || msg.includes('does not exist')) {
+    return '\n\nHint: the model name or Base URL may be wrong. Try "Detect Models".';
+  }
+  if (statusCode === 408 || msg.includes('timed out')) {
+    return '\n\nHint: raise "Request Timeout" in Model Parameters, or use a smaller model.';
+  }
+  if (statusCode === 429) {
+    return '\n\nHint: rate limited. Wait a moment, or check your quota with the provider.';
+  }
+  if (statusCode === 502 || msg.includes('econnrefused') || msg.includes('connect')) {
+    return '\n\nHint: the target server is unreachable. For local servers, make sure it is running.';
+  }
+  return '';
+}
+
+// Markdown renderer with sanitizing, syntax highlighting and copy buttons
 function renderMarkdown(content) {
   if (!elements.renderedOutput) return;
-
-  let parsedHtml = '';
-  if (window.marked) {
-    try {
-      parsedHtml = marked.parse(content);
-    } catch {
-      parsedHtml = `<pre>${escapeHtml(content)}</pre>`;
-    }
-  } else {
-    parsedHtml = `<pre>${escapeHtml(content)}</pre>`;
-  }
-
-  elements.renderedOutput.innerHTML = parsedHtml;
-
-  // Syntax highlighting with highlight.js
-  if (window.hljs) {
-    elements.renderedOutput.querySelectorAll('pre code').forEach((block) => {
-      try {
-        hljs.highlightElement(block);
-      } catch (e) {
-        console.warn('hljs error:', e);
-      }
-    });
-  }
-
+  elements.renderedOutput.innerHTML = renderSafeMarkdown(content);
+  highlightCodeBlocks(elements.renderedOutput);
   addCopyButtonsToPreBlocks(elements.renderedOutput);
 }
 
@@ -2307,6 +2263,8 @@ function renderReasoning(reasoningText) {
   }
   state.lastReasoningText = reasoningText;
   elements.reasoningOutput.innerHTML = `<pre class="reasoning-text-block">${escapeHtml(reasoningText)}</pre>`;
+  // Let users know thinking tokens arrived even when they're on another tab
+  if (elements.reasoningTabBtn) elements.reasoningTabBtn.classList.add('has-content');
 }
 
 function renderResponseHeaders(headersObj) {
@@ -2379,26 +2337,6 @@ function calculateCost(provider, modelId, promptTokens, completionTokens) {
   };
 }
 
-// Update Token Counters & Tokenomics UI
-function updateTokensUI(usage) {
-  const pTokens = usage.prompt_tokens ?? usage.promptTokens ?? usage.input_tokens ?? '--';
-  const cTokens = usage.completion_tokens ?? usage.completionTokens ?? usage.output_tokens ?? '--';
-  const tTokens = usage.total_tokens ?? usage.totalTokens ?? (pTokens !== '--' && cTokens !== '--' ? Number(pTokens) + Number(cTokens) : '--');
-
-  if (elements.tokensValue) elements.tokensValue.textContent = `${pTokens} / ${cTokens}`;
-  if (elements.totalTokensValue) elements.totalTokensValue.textContent = `${tTokens}`;
-
-  if (elements.statPromptTokens) elements.statPromptTokens.textContent = pTokens;
-  if (elements.statCompletionTokens) elements.statCompletionTokens.textContent = cTokens;
-  if (elements.statTotalTokens) elements.statTotalTokens.textContent = tTokens;
-
-  const numP = Number(pTokens) || 0;
-  const numC = Number(cTokens) || 0;
-  const costInfo = calculateCost(state.provider, state.model, numP, numC);
-  if (elements.statEstimatedCost) elements.statEstimatedCost.textContent = costInfo.costFormatted;
-  if (elements.statCostTier) elements.statCostTier.textContent = costInfo.tier;
-}
-
 // Update Status Badge UI
 function updateStatusBadge(type, text) {
   elements.statusBadge.className = `diag-badge ${type}`;
@@ -2422,8 +2360,8 @@ function setExecutionState(isExecuting) {
 }
 
 // Update Diagnostic Details Pane
-function updateDiagnosticDetails(httpCode, mode, latency) {
-  elements.detailUrl.textContent = elements.baseUrlInput.value.trim();
+function updateDiagnosticDetails(httpCode, mode, latency, endpoint) {
+  elements.detailUrl.textContent = endpoint || elements.baseUrlInput.value.trim();
   elements.detailProvider.textContent = PROVIDER_PRESETS[state.provider]?.name || state.provider;
   elements.detailModel.textContent = elements.modelInput.value.trim();
   elements.detailHttpCode.textContent = httpCode;
@@ -2651,6 +2589,16 @@ main().catch(console.error);`;
 }
 window.updateCurlPreview = updateCodeSnippets;
 
+// Base64 adds ~33%; keep well under the proxy's 25 MB body limit and provider caps
+const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
+function checkImageSize(file) {
+  if (file.size > MAX_IMAGE_BYTES) {
+    showToast(`Image is ${(file.size / 1048576).toFixed(1)} MB; the limit is 15 MB. Resize it and try again.`, 'error');
+    return false;
+  }
+  return true;
+}
+
 // Multimodal Vision File Handlers
 function initMultimodalVision() {
   function handlePlaygroundFile(file) {
@@ -2658,6 +2606,7 @@ function initMultimodalVision() {
       showToast('Please select a valid image file (PNG, JPG, WebP, GIF)', 'error');
       return;
     }
+    if (!checkImageSize(file)) return;
     const reader = new FileReader();
     reader.onload = (e) => {
       state.attachedImage = {
@@ -2679,6 +2628,7 @@ function initMultimodalVision() {
       showToast('Please select a valid image file', 'error');
       return;
     }
+    if (!checkImageSize(file)) return;
     const reader = new FileReader();
     reader.onload = (e) => {
       state.chatAttachedImage = {
@@ -2732,6 +2682,7 @@ function initMultimodalVision() {
     if (!items) return;
     for (let i = 0; i < items.length; i++) {
       if (items[i].type.indexOf('image') !== -1) {
+        if (state.currentMode === 'arena') return; // Arena prompts are text-only
         const file = items[i].getAsFile();
         if (state.currentMode === 'chat') {
           handleChatFile(file);
@@ -2823,6 +2774,10 @@ function openToolModal(callId, fnName, fnArgs) {
 
 async function executeToolFollowup() {
   if (!state.pendingToolCall) return;
+  if (state.isExecuting) {
+    showToast('A request is already running', 'info');
+    return;
+  }
   const { callId, fnName } = state.pendingToolCall;
   const toolResult = elements.toolOutputTextarea ? elements.toolOutputTextarea.value.trim() : '';
 
@@ -2830,92 +2785,77 @@ async function executeToolFollowup() {
     elements.toolMockModal.close();
   }
 
-  showToast(`Submitting tool output for ${fnName}...`, 'info');
-
   const promptText = elements.userPromptInput ? elements.userPromptInput.value.trim() : '';
-  const modelName = elements.modelInput ? elements.modelInput.value.trim() : '';
-  const apiKey = elements.apiKeyInput ? elements.apiKeyInput.value.trim() : '';
-  const provider = state.provider;
+  const toolCalls = (state.lastToolCalls && state.lastToolCalls.length > 0)
+    ? state.lastToolCalls
+    : [{ id: callId, type: 'function', function: { name: fnName, arguments: state.pendingToolCall.fnArgs } }];
 
-  // Build 3-turn message sequence: user -> assistant tool_calls -> tool response
-  const messages = [];
-  if (state.systemPrompt && state.systemPrompt.trim()) {
-    messages.push({ role: 'system', content: state.systemPrompt.trim() });
+  // Continue the exact conversation that produced the tool call (keeps system prompt and images)
+  const baseMessages = state.lastRequestMessages || withSystemPrompt([{ role: 'user', content: promptText }]);
+  const messages = [
+    ...baseMessages,
+    { role: 'assistant', content: null, tool_calls: toolCalls },
+    // Providers reject the follow-up unless every requested call gets a result
+    ...toolCalls.map(tc => ({
+      role: 'tool',
+      tool_call_id: tc.id,
+      content: tc.id === callId ? toolResult : JSON.stringify({ status: 'skipped', note: 'No output simulated for this call' })
+    }))
+  ];
+
+  const requestBody = buildChatRequest({
+    provider: state.provider,
+    baseUrl: elements.baseUrlInput ? elements.baseUrlInput.value.trim() : '',
+    apiKey: elements.apiKeyInput ? elements.apiKeyInput.value.trim() : '',
+    model: elements.modelInput ? elements.modelInput.value.trim() : '',
+    messages,
+    stream: state.stream
+  });
+
+  // Allow chained tool calls: the next follow-up continues from here
+  state.lastRequestMessages = messages;
+  state.lastToolCalls = null;
+  state.pendingToolCall = null;
+  showToast(`Submitting tool output for ${fnName}...`, 'info');
+  await runPlaygroundRequest(requestBody, `[Tool Followup] ${promptText}`, 'SYNTHESIZING...');
+}
+
+// Test History management (persisted, so a reload doesn't lose your test log)
+const HISTORY_LIMIT = 25;
+
+function logHistoryItem(item) {
+  item.time = new Date().toLocaleTimeString();
+  item.provider = item.provider || state.provider;
+  if (item.content && item.content.length > 20000) item.content = item.content.slice(0, 20000);
+  state.history.unshift(item);
+  if (state.history.length > HISTORY_LIMIT) {
+    state.history.length = HISTORY_LIMIT;
   }
-  messages.push({ role: 'user', content: promptText });
-  messages.push({
-    role: 'assistant',
-    content: null,
-    tool_calls: state.lastToolCalls || [{
-      id: callId,
-      type: 'function',
-      function: { name: fnName, arguments: state.pendingToolCall.fnArgs }
-    }]
-  });
-  messages.push({
-    role: 'tool',
-    tool_call_id: callId,
-    content: toolResult
-  });
+  saveHistory();
+  renderHistory();
+}
 
-  const abortController = new AbortController();
-  state.activeAbortController = abortController;
-  setExecutionState(true);
-  const startTime = Date.now();
-
+function saveHistory() {
   try {
-    updateStatusBadge('loading', 'SYNTHESIZING...');
-
-    const requestBody = {
-      provider,
-      baseUrl: elements.baseUrlInput ? elements.baseUrlInput.value.trim() : '',
-      apiKey,
-      model: modelName,
-      messages,
-      temperature: state.temperature,
-      maxTokens: state.maxTokens,
-      stream: state.stream,
-      timeout: state.timeout > 0 ? state.timeout * 1000 : 0
-    };
-
-    if (Object.keys(state.customHeaders).length > 0) {
-      requestBody.customHeaders = state.customHeaders;
-      requestBody.headers = state.customHeaders;
-    }
-
-    const response = await fetch('/api/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(requestBody),
-      signal: abortController.signal
-    });
-
-    const isSSE = response.headers.get('content-type')?.includes('text/event-stream');
-    if (isSSE && response.ok) {
-      await handleStreamResponse(response, startTime, `[Tool Followup] ${promptText}`);
-    } else {
-      await handleJsonResponse(response, startTime, `[Tool Followup] ${promptText}`);
-    }
-  } catch (err) {
-    renderErrorOutput(`Tool Followup Error: ${err.message}`);
-    showToast(`Tool Followup failed: ${err.message}`, 'error');
-  } finally {
-    setExecutionState(false);
+    localStorage.setItem('omnilm_history', JSON.stringify(state.history));
+  } catch {
+    // Quota exceeded: keep in memory only
   }
 }
 
-// Test History management
-function logHistoryItem(item) {
-  item.time = new Date().toLocaleTimeString();
-  state.history.unshift(item);
-  if (state.history.length > 25) {
-    state.history.pop();
+function loadHistory() {
+  try {
+    const saved = JSON.parse(localStorage.getItem('omnilm_history') || '[]');
+    if (Array.isArray(saved)) state.history = saved.slice(0, HISTORY_LIMIT);
+  } catch {
+    state.history = [];
   }
   renderHistory();
 }
 
 function renderHistory() {
   elements.historyCount.textContent = state.history.length;
+  if (elements.clearHistoryBtn) elements.clearHistoryBtn.disabled = state.history.length === 0;
   if (state.history.length === 0) {
     elements.historyList.innerHTML = '<div class="empty-history">No tests executed yet</div>';
     return;
@@ -2923,24 +2863,49 @@ function renderHistory() {
 
   elements.historyList.innerHTML = '';
   state.history.forEach((item) => {
-    const div = document.createElement('div');
-    div.className = 'history-item';
-    div.innerHTML = `
-      <span class="history-model" title="${escapeHtml(item.prompt)}">${escapeHtml(item.model)}</span>
-      <span class="history-status-tag ${item.success ? 'success' : 'error'}">${item.status} (${item.latency}ms)</span>
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'history-item';
+    row.title = `${item.time || ''} - ${item.prompt || ''}\nClick to restore this prompt, model and output`;
+    row.innerHTML = `
+      <span class="history-main">
+        <span class="history-model">${escapeHtml(item.model)}</span>
+        <span class="history-prompt">${escapeHtml((item.prompt || '').slice(0, 60))}</span>
+      </span>
+      <span class="history-status-tag ${item.success ? 'success' : 'error'}">${escapeHtml(item.status)} (${escapeHtml(item.latency)}ms)</span>
     `;
-    div.addEventListener('click', () => {
-      elements.userPromptInput.value = item.prompt;
-      elements.charCount.textContent = `${item.prompt.length} chars`;
-      elements.modelInput.value = item.model;
-      if (item.content) {
-        renderMarkdown(item.content);
-        updateStatusBadge('success', item.status);
-      }
-      showToast(`Restored prompt for ${item.model}`, 'info');
-    });
-    elements.historyList.appendChild(div);
+    row.addEventListener('click', () => restoreHistoryItem(item));
+    elements.historyList.appendChild(row);
   });
+}
+
+function restoreHistoryItem(item) {
+  if (state.currentMode !== 'playground') switchMode('playground');
+
+  const prompt = (item.prompt || '').replace(/^\[Tool Followup\] /, '');
+  elements.userPromptInput.value = prompt;
+  elements.charCount.textContent = `${prompt.length} chars`;
+
+  // Restore the provider too, otherwise the model may not exist on the current one
+  if (item.provider && item.provider !== state.provider && PROVIDER_PRESETS[item.provider]) {
+    state.provider = item.provider;
+    elements.providerSelect.value = item.provider;
+    updateProviderUI(item.provider, false);
+  }
+  elements.modelInput.value = item.model;
+  state.model = item.model;
+  updateModelChipSelection();
+  updateCodeSnippets();
+
+  if (item.content) {
+    renderMarkdown(item.content);
+    updateStatusBadge(item.success ? 'success' : 'error', item.status);
+  } else if (item.error) {
+    renderErrorOutput(item.error);
+    updateStatusBadge('error', item.status);
+  }
+  saveAllState();
+  showToast(`Restored test for ${item.model}`, 'info');
 }
 
 // ----------------------------------------------------
@@ -3299,6 +3264,7 @@ function pullSidebarToArena(side) {
 
   updateArenaChipsSelection(side);
   updateArenaCollapsedInfo(side);
+  saveAllState();
 
   // If custom credentials or non-default base URL, reveal advanced panel
   if (apiKey || (baseUrl && baseUrl !== PROVIDER_PRESETS[provider]?.baseUrl)) {
@@ -3628,6 +3594,10 @@ async function runArenaTest() {
     return;
   }
 
+  if (elements.arenaPromptInput && !elements.arenaPromptInput.value.trim() && elements.arenaPromptPanel?.classList.contains('prompt-collapsed')) {
+    setArenaPromptCollapsed(false);
+  }
+
   const promptText = elements.arenaPromptInput.value.trim();
   if (!promptText) {
     showToast('Please enter a comparison prompt for the A/B Arena', 'error');
@@ -3635,23 +3605,14 @@ async function runArenaTest() {
     return;
   }
 
-  // Model A Parameters
-  const providerA = elements.arenaModelAProvider ? elements.arenaModelAProvider.value : state.provider;
-  const modelA = (elements.arenaModelAInput ? elements.arenaModelAInput.value.trim() : '') || state.model;
-  const keyA = (elements.arenaKeyA ? elements.arenaKeyA.value.trim() : '') || (providerA === state.provider ? state.apiKey : (state.savedKeys[providerA] || ''));
-  const urlA = (elements.arenaUrlA ? elements.arenaUrlA.value.trim() : '') || (providerA === state.provider ? elements.baseUrlInput.value.trim() : PROVIDER_PRESETS[providerA]?.baseUrl);
-
-  // Model B Parameters
-  const providerB = elements.arenaModelBProvider ? elements.arenaModelBProvider.value : 'openai';
-  const modelB = (elements.arenaModelBInput ? elements.arenaModelBInput.value.trim() : '') || 'gpt-4o';
-  const keyB = (elements.arenaKeyB ? elements.arenaKeyB.value.trim() : '') || state.savedKeys[providerB] || (providerB === state.provider ? state.apiKey : '');
-  const urlB = (elements.arenaUrlB ? elements.arenaUrlB.value.trim() : '') || PROVIDER_PRESETS[providerB]?.baseUrl;
+  const { provider: providerA, model: modelA, apiKey: keyA, baseUrl: urlA } = resolveArenaSide('A');
+  const { provider: providerB, model: modelB, apiKey: keyB, baseUrl: urlB } = resolveArenaSide('B');
 
   if (['openai', 'claude', 'gemini', 'deepseek', 'groq', 'openrouter'].includes(providerA) && !keyA) {
-    showToast(`Notice: Model A (${PROVIDER_PRESETS[providerA]?.name}) has no API key entered. Click ⚙ Auth/URL if needed.`, 'error');
+    showToast(`Model A (${PROVIDER_PRESETS[providerA]?.name}) has no API key. Open Auth/URL on its card to add one.`, 'warning');
   }
   if (['openai', 'claude', 'gemini', 'deepseek', 'groq', 'openrouter'].includes(providerB) && !keyB) {
-    showToast(`Notice: Model B (${PROVIDER_PRESETS[providerB]?.name}) has no API key entered. Click ⚙ Auth/URL if needed.`, 'error');
+    showToast(`Model B (${PROVIDER_PRESETS[providerB]?.name}) has no API key. Open Auth/URL on its card to add one.`, 'warning');
   }
 
   const abortA = new AbortController();
@@ -3670,35 +3631,10 @@ async function runArenaTest() {
   resetArenaCard('A');
   resetArenaCard('B');
 
-  const messages = [{ role: 'user', content: promptText }];
-  const commonHeaders = Object.keys(state.customHeaders).length > 0 ? state.customHeaders : undefined;
-  const timeoutMs = state.timeout > 0 ? state.timeout * 1000 : 0;
-
-  const payloadA = {
-    provider: providerA,
-    baseUrl: urlA,
-    apiKey: keyA,
-    model: modelA,
-    messages,
-    temperature: state.temperature,
-    maxTokens: state.maxTokens,
-    stream: true,
-    headers: commonHeaders,
-    timeout: timeoutMs
-  };
-
-  const payloadB = {
-    provider: providerB,
-    baseUrl: urlB,
-    apiKey: keyB,
-    model: modelB,
-    messages,
-    temperature: state.temperature,
-    maxTokens: state.maxTokens,
-    stream: true,
-    headers: commonHeaders,
-    timeout: timeoutMs
-  };
+  // Both sides get the identical system prompt + sampling params so the comparison is fair
+  const messages = withSystemPrompt([{ role: 'user', content: promptText }]);
+  const payloadA = buildChatRequest({ provider: providerA, baseUrl: urlA, apiKey: keyA, model: modelA, messages, stream: true, includeTools: false });
+  const payloadB = buildChatRequest({ provider: providerB, baseUrl: urlB, apiKey: keyB, model: modelB, messages, stream: true, includeTools: false });
 
   // Concurrent Execution
   try {
@@ -3735,6 +3671,23 @@ async function runArenaTest() {
   }
 }
 
+// Effective config for one Arena side. A and B resolve identically: blank overrides fall back
+// to the sidebar when the side uses the sidebar's provider, otherwise to saved keys / preset URL.
+function resolveArenaSide(side) {
+  const provider = elements[`arenaModel${side}Provider`]?.value || state.provider;
+  const sameAsSidebar = provider === state.provider;
+  const model = elements[`arenaModel${side}Input`]?.value.trim()
+    || (sameAsSidebar ? elements.modelInput.value.trim() : '')
+    || PROVIDER_PRESETS[provider]?.defaultModel || '';
+  const apiKey = elements[`arenaKey${side}`]?.value.trim()
+    || (sameAsSidebar ? elements.apiKeyInput.value.trim() : '')
+    || state.savedKeys[provider] || '';
+  const baseUrl = elements[`arenaUrl${side}`]?.value.trim()
+    || (sameAsSidebar ? elements.baseUrlInput.value.trim() : '')
+    || PROVIDER_PRESETS[provider]?.baseUrl || '';
+  return { provider, model, apiKey, baseUrl };
+}
+
 function resetArenaCard(side) {
   const statusEl = elements[`arenaStatus${side}`];
   const outputEl = elements[`arenaOutput${side}`];
@@ -3764,12 +3717,38 @@ async function streamArenaModel(side, payload, signal) {
   const tpsEl = elements[`arenaTps${side}`];
   const tokensEl = elements[`arenaTokens${side}`];
 
+  const setStatus = (cls, text) => {
+    if (statusEl) {
+      statusEl.className = `badge-status ${cls}`;
+      statusEl.textContent = text;
+    }
+  };
+
   const startTime = Date.now();
   let ttft = null;
   let accumulatedText = '';
   let accumulatedReasoning = '';
   let usage = null;
   let finalLatency = 0;
+  const renderer = createFrameRenderer(renderArenaOutput);
+  const markFirstToken = () => {
+    if (ttft === null) {
+      ttft = Date.now() - startTime;
+      if (ttftEl) ttftEl.textContent = `${ttft} ms`;
+    }
+  };
+
+  const stoppedResult = () => {
+    renderer.cancel();
+    setStatus('error', 'STOPPED');
+    if (accumulatedText || accumulatedReasoning) {
+      renderArenaOutput(side, accumulatedText, accumulatedReasoning);
+      outputEl?.insertAdjacentHTML('beforeend', '<div class="stopped-notice">[Stopped by user]</div>');
+    } else if (outputEl) {
+      outputEl.innerHTML = '<div class="arena-error-box muted">[Execution stopped by user]</div>';
+    }
+    return { side, model: payload.model, error: 'Execution stopped', text: accumulatedText || accumulatedReasoning || '[Stopped by user]', success: false };
+  };
 
   try {
     const res = await fetch('/api/chat', {
@@ -3780,119 +3759,52 @@ async function streamArenaModel(side, payload, signal) {
     });
 
     if (!res.ok) {
-      let errMsg = `HTTP ${res.status}`;
-      try {
-        const errJson = await res.json();
-        errMsg = errJson.error || errJson.message || errMsg;
-      } catch {
-        // fallback
+      const errMsg = await readErrorResponse(res);
+      const err = new Error(errMsg);
+      err.status = res.status;
+      throw err;
+    }
+
+    setStatus('streaming', 'STREAMING...');
+
+    await readSSEStream(res, (item) => {
+      if (item.reasoning) {
+        markFirstToken();
+        accumulatedReasoning += item.reasoning;
+        renderer.schedule(side, accumulatedText, accumulatedReasoning);
       }
-      throw new Error(errMsg);
-    }
-
-    if (statusEl) {
-      statusEl.className = 'badge-status streaming';
-      statusEl.textContent = 'STREAMING...';
-    }
-
-    const reader = res.body.getReader();
-    if (side === 'A') state.activeArenaReaderA = reader;
-    else state.activeArenaReaderB = reader;
-    const decoder = new TextDecoder();
-    let buffer = '';
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() || '';
-
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed.startsWith('data:')) continue;
-        const jsonStr = trimmed.slice(5).trim();
-        if (!jsonStr) continue;
-
-        try {
-          const item = JSON.parse(jsonStr);
-
-          // Handle reasoning / thinking tokens (GLM, DeepSeek, Qwen)
-          if (item.reasoning) {
-            if (ttft === null) {
-              ttft = Date.now() - startTime;
-              if (ttftEl) ttftEl.textContent = `${ttft} ms`;
-            }
-            accumulatedReasoning += item.reasoning;
-            renderArenaOutput(side, accumulatedText, accumulatedReasoning);
-          }
-
-          // Handle standard content tokens
-          if (item.text) {
-            if (ttft === null) {
-              ttft = Date.now() - startTime;
-              if (ttftEl) ttftEl.textContent = `${ttft} ms`;
-            }
-            accumulatedText += item.text;
-            renderArenaOutput(side, accumulatedText, accumulatedReasoning);
-          }
-
-          if (item.usage) usage = item.usage;
-          if (item.done) finalLatency = item.latency || (Date.now() - startTime);
-          if (item.error) throw new Error(item.error);
-        } catch (parseErr) {
-          if (parseErr.message && !parseErr.message.includes('JSON')) {
-            throw parseErr;
-          }
-        }
+      if (item.text) {
+        markFirstToken();
+        accumulatedText += item.text;
+        renderer.schedule(side, accumulatedText, accumulatedReasoning);
       }
-    }
+      if (item.usage) usage = item.usage;
+      if (item.done) finalLatency = item.latency || (Date.now() - startTime);
+    }, (reader) => {
+      if (side === 'A') state.activeArenaReaderA = reader;
+      else state.activeArenaReaderB = reader;
+    });
 
+    // A cancelled reader ends the loop normally, so check the signal explicitly
+    if (signal.aborted) return stoppedResult();
+
+    renderer.flush();
     finalLatency = finalLatency || (Date.now() - startTime);
     if (latencyEl) latencyEl.textContent = `${finalLatency} ms`;
 
-    const totalChars = accumulatedText.length + accumulatedReasoning.length;
-    const hasOutput = totalChars > 0;
-
+    const hasOutput = (accumulatedText.length + accumulatedReasoning.length) > 0;
     if (!hasOutput) {
-      if (finalLatency >= 45000) {
-        if (statusEl) {
-          statusEl.className = 'badge-status error';
-          statusEl.textContent = 'TIMEOUT';
-        }
-        if (outputEl) {
-          outputEl.innerHTML = `
-            <div class="arena-error-box" style="color: var(--status-error); background-color: rgba(239, 68, 68, 0.08); border: 1px solid rgba(239, 68, 68, 0.3); padding: 14px; font-family: var(--font-mono); font-size: 0.82rem; line-height: 1.5;">
-              <div style="font-weight: 600; margin-bottom: 4px;">Request Timed Out (${Math.round(finalLatency / 1000)}s)</div>
-              <div style="font-size: 0.76rem; color: var(--text-secondary);">No response tokens received from provider <strong>${escapeHtml(payload.provider)}</strong> for model <code>${escapeHtml(payload.model)}</code>. Check API endpoint or try increasing timeout in Model Parameters.</div>
-            </div>
-          `;
-        }
-      } else {
-        if (statusEl) {
-          statusEl.className = 'badge-status warning';
-          statusEl.textContent = 'NO CONTENT';
-        }
-        if (outputEl) {
-          outputEl.innerHTML = `
-            <div class="arena-error-box" style="color: var(--text-muted); background-color: var(--bg-surface-soft); border: 1px dashed var(--border-medium); padding: 14px; font-family: var(--font-mono); font-size: 0.82rem;">
-              [Model finished with 0 tokens returned]
-            </div>
-          `;
-        }
-      }
+      setStatus('warning', 'NO CONTENT');
+      if (outputEl) outputEl.innerHTML = '<div class="arena-error-box muted">[Model finished with 0 tokens returned]</div>';
     } else {
-      if (statusEl) {
-        statusEl.className = 'badge-status success';
-        statusEl.textContent = 'FINISHED';
-      }
+      setStatus('success', 'FINISHED');
       renderArenaOutput(side, accumulatedText, accumulatedReasoning);
     }
 
-    const wordsCount = (accumulatedText + ' ' + accumulatedReasoning).split(/\s+/).filter(Boolean).length;
-    const completionTokens = usage?.completion_tokens ?? Math.max(1, Math.ceil(wordsCount * 1.3));
-    if (tokensEl) tokensEl.textContent = `${completionTokens} toks`;
+    const norm = normalizeUsage(usage);
+    const estimated = !norm || norm.completion === 0;
+    const completionTokens = estimated ? estimateTokens(accumulatedText + ' ' + accumulatedReasoning) : norm.completion;
+    if (tokensEl) tokensEl.textContent = `${estimated ? '~' : ''}${completionTokens} toks`;
 
     const decodeDuration = Math.max(0.05, (finalLatency - (ttft || 0)) / 1000);
     const tps = (completionTokens / decodeDuration).toFixed(1);
@@ -3901,6 +3813,7 @@ async function streamArenaModel(side, payload, signal) {
     return {
       side,
       model: payload.model,
+      provider: payload.provider,
       ttft: ttft || finalLatency,
       latency: finalLatency,
       tps: Number(tps),
@@ -3910,39 +3823,21 @@ async function streamArenaModel(side, payload, signal) {
       success: hasOutput
     };
   } catch (err) {
-    if (err.name === 'AbortError') {
-      if (statusEl) {
-        statusEl.className = 'badge-status error';
-        statusEl.textContent = 'STOPPED';
-      }
-      if (outputEl) {
-        outputEl.innerHTML = `
-          <div class="arena-error-box" style="color: var(--text-secondary); background-color: var(--bg-surface-soft); border: 1px dashed var(--border-default); padding: 14px; font-family: var(--font-mono); font-size: 0.82rem;">
-            [Execution stopped by user or timed out]
-          </div>
-        `;
-      }
-      return {
-        side,
-        model: payload.model,
-        error: 'Execution stopped',
-        text: accumulatedText || accumulatedReasoning || '[Stopped by user]',
-        success: false
-      };
-    }
+    if (err.name === 'AbortError' || signal.aborted) return stoppedResult();
 
-    if (statusEl) {
-      statusEl.className = 'badge-status error';
-      statusEl.textContent = 'FAILED';
-    }
+    renderer.cancel();
+    setStatus('error', 'FAILED');
+    if (latencyEl) latencyEl.textContent = `${Date.now() - startTime} ms`;
     if (outputEl) {
-      const isAuthError = err.message.toLowerCase().includes('key') || err.message.includes('401') || err.message.toLowerCase().includes('unauthorized');
+      const hint = errorHint(err.status || 0, err.message).replace(/^\n\nHint: /, '');
+      const partial = accumulatedText ? `<div class="arena-partial">${renderSafeMarkdown(accumulatedText)}</div>` : '';
       outputEl.innerHTML = `
-        <div class="arena-error-box" style="color: #f87171; background-color: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.3); padding: 14px; font-family: var(--font-mono); font-size: 0.82rem; line-height: 1.5;">
-          <div style="font-weight: 600; margin-bottom: 4px;">Execution Error: ${escapeHtml(err.message)}</div>
-          <div style="font-size: 0.74rem; color: var(--text-secondary); margin-top: 6px;">
+        ${partial}
+        <div class="arena-error-box">
+          <div class="arena-error-title">${accumulatedText ? 'Stream interrupted' : 'Execution error'}: ${escapeHtml(err.message)}</div>
+          <div class="arena-error-meta">
             Target: <strong>${escapeHtml(payload.provider)}</strong> &rarr; <code>${escapeHtml(payload.model)}</code>
-            ${isAuthError ? '<div style="margin-top: 6px; color: var(--accent-primary);">Tip: Missing or invalid API key. Click <strong>⚙ Auth/URL</strong> above to provide the API key for this model.</div>' : ''}
+            ${hint ? `<div class="arena-error-hint">Tip: ${escapeHtml(hint)}</div>` : ''}
           </div>
         </div>
       `;
@@ -3961,11 +3856,14 @@ function renderArenaOutput(side, text, reasoning) {
   const outputEl = elements[`arenaOutput${side}`];
   if (!outputEl) return;
 
-  let html = '';
+  // Keep the thinking block's open/closed state across re-renders
+  const prevDetails = outputEl.querySelector('.arena-thinking-block');
+  const thinkingOpen = prevDetails ? prevDetails.open : true;
 
+  let html = '';
   if (reasoning && reasoning.trim()) {
     html += `
-      <details class="arena-thinking-block" open>
+      <details class="arena-thinking-block"${thinkingOpen ? ' open' : ''}>
         <summary class="arena-thinking-summary">
           <span class="thinking-dot"></span>
           <span>Thinking / Reasoning Process</span>
@@ -3977,29 +3875,13 @@ function renderArenaOutput(side, text, reasoning) {
   }
 
   if (text && text.trim()) {
-    if (window.marked) {
-      try {
-        html += marked.parse(text);
-      } catch {
-        html += `<pre class="arena-raw-output">${escapeHtml(text)}</pre>`;
-      }
-    } else {
-      html += `<pre class="arena-raw-output">${escapeHtml(text)}</pre>`;
-    }
+    html += renderSafeMarkdown(text);
   } else if (!reasoning || !reasoning.trim()) {
     html = '<div class="placeholder-state"><p>Streaming model response...</p></div>';
   }
 
   outputEl.innerHTML = html;
-
-  if (window.hljs) {
-    outputEl.querySelectorAll('pre code').forEach((block) => {
-      try {
-        hljs.highlightElement(block);
-      } catch {}
-    });
-  }
-
+  highlightCodeBlocks(outputEl);
   addCopyButtonsToPreBlocks(outputEl);
 }
 
@@ -4138,12 +4020,35 @@ function renderArenaSummary(resA, resB, modelA, modelB) {
 // ----------------------------------------------------
 // Mode 3: Chat Thread Multi-turn Logic
 // ----------------------------------------------------
+function newMessageId() {
+  return `m_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
 function saveChatHistory() {
   try {
     localStorage.setItem('omnilm_chat_history', JSON.stringify(state.chatMessages));
   } catch (e) {
-    console.warn('Could not save chat history:', e);
+    // Usually quota: large pasted images. Keep text, drop image payloads, and say so.
+    try {
+      const slim = state.chatMessages.map(m => (m.image ? { ...m, image: { name: m.image.name, dataUrl: null } } : m));
+      localStorage.setItem('omnilm_chat_history', JSON.stringify(slim));
+      showToast('Browser storage is full: chat images will not survive a reload', 'warning');
+    } catch {
+      console.warn('Could not save chat history:', e);
+    }
   }
+}
+
+function updateChatTurnCount() {
+  if (!elements.chatTurnCount) return;
+  const turns = state.chatMessages.filter(m => m.role === 'user').length;
+  elements.chatTurnCount.textContent = `${turns} ${turns === 1 ? 'turn' : 'turns'}`;
+}
+
+function setChatEmptyState() {
+  const empty = state.chatMessages.length === 0;
+  if (elements.emptyChatPlaceholder) elements.emptyChatPlaceholder.style.display = empty ? 'flex' : 'none';
+  updateChatTurnCount();
 }
 
 function loadChatHistory() {
@@ -4153,21 +4058,19 @@ function loadChatHistory() {
     const messages = JSON.parse(saved);
     if (!Array.isArray(messages) || messages.length === 0) return;
 
-    state.chatMessages = messages;
-    if (elements.emptyChatPlaceholder) {
-      elements.emptyChatPlaceholder.style.display = 'none';
-    }
+    // Older saves have no ids; assign them so delete targets the right message
+    state.chatMessages = messages
+      .filter(m => m && (m.role === 'user' || m.role === 'assistant'))
+      .map(m => ({ ...m, id: m.id || newMessageId() }));
+
     if (elements.chatMessagesStream) {
       elements.chatMessagesStream.querySelectorAll('.chat-bubble-row').forEach(r => r.remove());
     }
-
-    messages.forEach((msg, idx) => {
-      appendChatBubble(msg.role, msg.content, msg.time || '', msg.image || null, idx);
+    state.chatMessages.forEach(msg => {
+      const row = appendChatBubble(msg);
+      if (msg.role === 'assistant') renderChatBubbleContent(row, msg.content, msg.reasoning || '');
     });
-
-    if (elements.chatTurnCount) {
-      elements.chatTurnCount.textContent = `${Math.ceil(messages.length / 2)} turns`;
-    }
+    setChatEmptyState();
   } catch (err) {
     console.warn('Error loading chat history:', err);
   }
@@ -4181,8 +4084,14 @@ function initChatThread() {
   }
 
   if (elements.chatInputText) {
+    const autoGrow = () => {
+      const el = elements.chatInputText;
+      el.style.height = 'auto';
+      el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
+    };
+    elements.chatInputText.addEventListener('input', autoGrow);
     elements.chatInputText.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.shiftKey) {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
         if (!state.isChatExecuting) {
           sendChatMessage();
@@ -4193,16 +4102,13 @@ function initChatThread() {
 
   if (elements.clearChatBtn) {
     elements.clearChatBtn.addEventListener('click', () => {
+      if (state.isChatExecuting) stopChatGeneration();
+      if (state.chatMessages.length > 0 && !confirm('Reset this conversation? All messages will be removed.')) return;
       state.chatMessages = [];
       if (elements.chatMessagesStream) {
         elements.chatMessagesStream.querySelectorAll('.chat-bubble-row').forEach(r => r.remove());
       }
-      if (elements.emptyChatPlaceholder) {
-        elements.emptyChatPlaceholder.style.display = 'flex';
-      }
-      if (elements.chatTurnCount) {
-        elements.chatTurnCount.textContent = '0 turns';
-      }
+      setChatEmptyState();
       saveChatHistory();
       showToast('Chat thread reset', 'info');
     });
@@ -4221,98 +4127,107 @@ function initChatThread() {
         exportText += `> System: ${state.systemPrompt.trim()}\n\n`;
       }
       state.chatMessages.forEach(msg => {
-        exportText += `### ${msg.role === 'user' ? 'User' : 'Assistant'} (${msg.time})\n\n${msg.content}\n\n`;
+        exportText += `### ${msg.role === 'user' ? 'User' : 'Assistant'} (${msg.time || ''})\n\n${msg.content}\n\n`;
       });
       copyToClipboard(exportText, 'Complete conversation exported to clipboard as Markdown');
     });
   }
 }
 
+function stopChatGeneration() {
+  if (state.activeChatReader) {
+    try { state.activeChatReader.cancel(); } catch (e) {}
+    state.activeChatReader = null;
+  }
+  if (state.activeChatAbort) state.activeChatAbort.abort();
+}
+
+function setChatBusy(busy) {
+  state.isChatExecuting = busy;
+  if (!elements.chatSendBtn) return;
+  elements.chatSendBtn.classList.toggle('btn-stop', busy);
+  const span = elements.chatSendBtn.querySelector('span');
+  if (span) span.textContent = busy ? 'Stop' : 'Send';
+  elements.chatSendBtn.title = busy ? 'Stop generating (Esc)' : 'Send message (Enter)';
+}
+
 async function sendChatMessage() {
   if (state.isChatExecuting) {
-    if (state.activeChatReader) {
-      try { state.activeChatReader.cancel(); } catch (e) {}
-      state.activeChatReader = null;
-    }
-    if (state.activeChatAbort) state.activeChatAbort.abort();
+    stopChatGeneration();
     showToast('Chat generation stopped', 'info');
     return;
   }
 
   const text = elements.chatInputText.value.trim();
-  if (!text) return;
+  if (!text && !state.chatAttachedImage) return;
 
   const modelName = elements.modelInput.value.trim() || state.model;
   if (!modelName) {
-    showToast('Please enter a model name in sidebar', 'error');
+    showToast('Please enter a model name in the sidebar', 'error');
+    flashInput(elements.modelInput);
     return;
   }
 
-  // Hide empty state
-  if (elements.emptyChatPlaceholder) {
-    elements.emptyChatPlaceholder.style.display = 'none';
-  }
-
-  // Clear input
   elements.chatInputText.value = '';
+  elements.chatInputText.style.height = '';
 
-  // Append User Message
-  const now = new Date().toLocaleTimeString();
-  const userImg = state.chatAttachedImage ? { ...state.chatAttachedImage } : null;
-  const userMsg = { role: 'user', content: text, image: userImg, time: now };
+  const userMsg = {
+    id: newMessageId(),
+    role: 'user',
+    content: text,
+    image: state.chatAttachedImage ? { ...state.chatAttachedImage } : null,
+    time: new Date().toLocaleTimeString()
+  };
   state.chatMessages.push(userMsg);
   saveChatHistory();
-  appendChatBubble('user', text, now, userImg, state.chatMessages.length - 1);
+  appendChatBubble(userMsg);
+  setChatEmptyState();
 
-  // Clear chat attachment preview
   state.chatAttachedImage = null;
   if (elements.chatAttachmentPreviewBar) elements.chatAttachmentPreviewBar.style.display = 'none';
   if (elements.chatAttachmentThumbnailImg) elements.chatAttachmentThumbnailImg.src = '';
 
-  // Append Assistant Placeholder Bubble
-  const assistantBubble = appendChatBubble('assistant', '<div class="chat-thinking-indicator">Thinking...</div>', now);
+  await runChatCompletion(modelName);
+}
+
+// Stream an assistant reply for the current thread. Also used by Retry.
+async function runChatCompletion(modelName) {
+  const assistantMsg = { id: newMessageId(), role: 'assistant', content: '', reasoning: '', time: new Date().toLocaleTimeString() };
+  const bubble = appendChatBubble(assistantMsg, { pending: true });
+  scrollChatToBottom(true);
 
   const abortCtrl = new AbortController();
   state.activeChatAbort = abortCtrl;
-  state.isChatExecuting = true;
+  setChatBusy(true);
 
-  elements.chatSendBtn.classList.add('btn-stop');
-  const sendSpan = elements.chatSendBtn.querySelector('span');
-  if (sendSpan) sendSpan.textContent = '■ Stop';
+  const messages = withSystemPrompt(state.chatMessages.map(m => (
+    m.image && m.image.dataUrl
+      ? { role: m.role, content: [{ type: 'text', text: m.content }, { type: 'image_url', image_url: { url: m.image.dataUrl } }] }
+      : { role: m.role, content: m.content }
+  )));
 
-  // Build full message thread
-  const messages = [];
-  if (state.systemPrompt.trim()) {
-    messages.push({ role: 'system', content: state.systemPrompt.trim() });
-  }
-  state.chatMessages.forEach(m => {
-    if (m.image && m.image.dataUrl) {
-      messages.push({
-        role: m.role,
-        content: [
-          { type: 'text', text: m.content },
-          { type: 'image_url', image_url: { url: m.image.dataUrl } }
-        ]
-      });
-    } else {
-      messages.push({ role: m.role, content: m.content });
-    }
-  });
-
-  const payload = {
+  const payload = buildChatRequest({
     provider: state.provider,
     baseUrl: elements.baseUrlInput.value.trim(),
     apiKey: elements.apiKeyInput.value.trim(),
-    model: modelName,
+    model: modelName || elements.modelInput.value.trim() || state.model,
     messages,
-    temperature: state.temperature,
-    maxTokens: state.maxTokens,
     stream: true,
-    headers: Object.keys(state.customHeaders).length > 0 ? state.customHeaders : undefined,
-    timeout: state.timeout > 0 ? state.timeout * 1000 : 0
-  };
+    includeTools: false
+  });
 
-  let accumulatedContent = '';
+  const renderer = createFrameRenderer((content, reasoning) => {
+    renderChatBubbleContent(bubble, content, reasoning);
+    scrollChatToBottom();
+  });
+
+  const commit = (suffix = '') => {
+    assistantMsg.content += suffix;
+    assistantMsg.time = new Date().toLocaleTimeString();
+    state.chatMessages.push(assistantMsg);
+    saveChatHistory();
+    setChatEmptyState();
+  };
 
   try {
     const res = await fetch('/api/chat', {
@@ -4322,190 +4237,363 @@ async function sendChatMessage() {
       signal: abortCtrl.signal
     });
 
-    if (!res.ok) {
-      let errMsg = `HTTP ${res.status}`;
-      try {
-        const errJson = await res.json();
-        errMsg = errJson.error || errJson.message || errMsg;
-      } catch {
-        // fallback
-      }
-      throw new Error(errMsg);
+    if (!res.ok) throw new Error(await readErrorResponse(res));
+
+    await readSSEStream(res, (item) => {
+      if (item.reasoning) assistantMsg.reasoning += item.reasoning;
+      if (item.text) assistantMsg.content += item.text;
+      if (item.reasoning || item.text) renderer.schedule(assistantMsg.content, assistantMsg.reasoning);
+    }, (reader) => { state.activeChatReader = reader; });
+
+    renderer.cancel();
+    if (abortCtrl.signal.aborted) throw new DOMException('Stopped', 'AbortError');
+
+    if (!assistantMsg.content && !assistantMsg.reasoning) {
+      renderChatError(bubble, 'The model returned an empty response.', modelName);
+      return;
     }
-
-    const reader = res.body.getReader();
-    state.activeChatReader = reader;
-    const decoder = new TextDecoder();
-    let buffer = '';
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() || '';
-
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed.startsWith('data:')) continue;
-        const jsonStr = trimmed.slice(5).trim();
-        if (!jsonStr) continue;
-
-        try {
-          const item = JSON.parse(jsonStr);
-          if (item.text) {
-            accumulatedContent += item.text;
-            renderChatBubbleContent(assistantBubble, accumulatedContent);
-            scrollChatToBottom();
-          }
-          if (item.error) throw new Error(item.error);
-        } catch {
-          // Chunk parse ignore
-        }
-      }
-    }
-
-    // Save assistant message to state
-    state.chatMessages.push({
-      role: 'assistant',
-      content: accumulatedContent,
-      time: new Date().toLocaleTimeString()
-    });
-    saveChatHistory();
-
-    if (elements.chatTurnCount) {
-      elements.chatTurnCount.textContent = `${Math.ceil(state.chatMessages.length / 2)} turns`;
-    }
+    renderChatBubbleContent(bubble, assistantMsg.content, assistantMsg.reasoning);
+    bubble.classList.remove('is-pending');
+    commit();
   } catch (err) {
-    if (err.name === 'AbortError') {
-      const notice = '<div class="chat-stopped-notice" style="color: var(--text-muted); font-size: 0.78rem; margin-top: 6px; font-style: italic;">[Response stopped by user or timed out]</div>';
-      if (accumulatedContent) {
-        renderChatBubbleContent(assistantBubble, accumulatedContent + '\n\n' + notice);
-        state.chatMessages.push({
-          role: 'assistant',
-          content: accumulatedContent + ' [Stopped]',
-          time: new Date().toLocaleTimeString()
-        });
-        saveChatHistory();
+    renderer.cancel();
+    if (err.name === 'AbortError' || abortCtrl.signal.aborted) {
+      if (assistantMsg.content) {
+        renderChatBubbleContent(bubble, assistantMsg.content, assistantMsg.reasoning);
+        bubble.querySelector('.bubble-text')?.insertAdjacentHTML('beforeend', '<div class="stopped-notice">[Response stopped]</div>');
+        bubble.classList.remove('is-pending');
+        commit(' [Stopped]');
       } else {
-        assistantBubble.querySelector('.bubble-text').innerHTML = notice;
+        bubble.remove();
       }
+    } else if (assistantMsg.content) {
+      // Keep what streamed, flag the interruption
+      renderChatBubbleContent(bubble, assistantMsg.content, assistantMsg.reasoning);
+      bubble.querySelector('.bubble-text')?.insertAdjacentHTML('beforeend', `<div class="chat-error-msg">Stream interrupted: ${escapeHtml(err.message)}</div>`);
+      bubble.classList.remove('is-pending');
+      commit();
     } else {
-      assistantBubble.querySelector('.bubble-text').innerHTML = `<div class="chat-error-msg">Error: ${escapeHtml(err.message)}</div>`;
+      renderChatError(bubble, err.message, modelName);
     }
   } finally {
-    state.isChatExecuting = false;
     state.activeChatAbort = null;
     state.activeChatReader = null;
-    elements.chatSendBtn.classList.remove('btn-stop');
-    if (sendSpan) sendSpan.textContent = 'Send';
+    setChatBusy(false);
     scrollChatToBottom();
   }
 }
 
-function renderChatBubbleContent(bubbleRow, rawContent) {
+// Failed replies are not saved to the thread; offer a one-click retry instead of retyping
+function renderChatError(bubble, message, modelName) {
+  bubble.classList.remove('is-pending');
+  bubble.classList.add('is-error');
+  const textEl = bubble.querySelector('.bubble-text');
+  if (!textEl) return;
+  const hint = errorHint(0, message).replace(/^\n\nHint: /, '');
+  textEl.innerHTML = `
+    <div class="chat-error-msg">Error: ${escapeHtml(message)}</div>
+    ${hint ? `<div class="chat-error-hint">${escapeHtml(hint)}</div>` : ''}
+    <button type="button" class="btn-ghost-sm btn-chat-retry">Retry</button>
+  `;
+  textEl.querySelector('.btn-chat-retry').addEventListener('click', () => {
+    if (state.isChatExecuting) return;
+    bubble.remove();
+    runChatCompletion(elements.modelInput.value.trim() || modelName);
+  });
+}
+
+function renderChatBubbleContent(bubbleRow, rawContent, reasoning = '') {
   const textEl = bubbleRow.querySelector('.bubble-text');
   if (!textEl) return;
 
-  // Check for <think> tags from reasoning models (e.g. DeepSeek R1)
-  let formatted = rawContent;
-  let thinkingHtml = '';
+  let formatted = rawContent || '';
+  let thinking = reasoning || '';
 
+  // Inline <think> tags from reasoning models served without a separate reasoning field
   if (formatted.includes('<think>')) {
     const thinkMatch = formatted.match(/<think>([\s\S]*?)(?:<\/think>|$)/i);
     if (thinkMatch) {
-      const thinkContent = thinkMatch[1].trim();
-      thinkingHtml = `<details class="chat-thinking-block" open><summary>Thinking Process</summary><div class="thinking-content">${escapeHtml(thinkContent)}</div></details>`;
+      thinking = (thinking ? thinking + '\n' : '') + thinkMatch[1].trim();
       formatted = formatted.replace(/<think>[\s\S]*?(?:<\/think>|$)/i, '').trim();
     }
   }
 
-  let bodyHtml = '';
-  if (window.marked && formatted) {
-    try {
-      bodyHtml = marked.parse(formatted);
-    } catch {
-      bodyHtml = `<pre>${escapeHtml(formatted)}</pre>`;
-    }
-  } else if (formatted) {
-    bodyHtml = `<pre>${escapeHtml(formatted)}</pre>`;
-  }
+  const prevDetails = textEl.querySelector('.chat-thinking-block');
+  const isOpen = prevDetails ? prevDetails.open : !formatted; // Auto-collapse once the answer starts
+  const thinkingHtml = thinking
+    ? `<details class="chat-thinking-block"${isOpen ? ' open' : ''}><summary>Thinking Process</summary><div class="thinking-content">${escapeHtml(thinking)}</div></details>`
+    : '';
+  const bodyHtml = formatted ? renderSafeMarkdown(formatted) : (thinking ? '' : '<div class="chat-thinking-indicator">Thinking...</div>');
 
   textEl.innerHTML = thinkingHtml + bodyHtml;
-
-  if (window.hljs) {
-    textEl.querySelectorAll('pre code').forEach((block) => {
-      try { hljs.highlightElement(block); } catch (e) {}
-    });
-  }
+  highlightCodeBlocks(textEl);
+  addCopyButtonsToPreBlocks(textEl);
 }
 
-function appendChatBubble(role, contentHtml, time, imageObj = null, msgIndex = null) {
+function appendChatBubble(msg, { pending = false } = {}) {
+  const { role, content, time, image, id } = msg;
   const row = document.createElement('div');
-  row.className = `chat-bubble-row ${role}`;
+  row.className = `chat-bubble-row ${role}${pending ? ' is-pending' : ''}`;
+  row.dataset.msgId = id;
 
   let imageHtml = '';
-  if (imageObj && imageObj.dataUrl) {
-    imageHtml = `<div class="chat-attached-image-wrap"><img src="${imageObj.dataUrl}" class="chat-attached-image" alt="${escapeHtml(imageObj.name || 'Attached')}"></div>`;
+  if (image && image.dataUrl && /^data:image\//.test(image.dataUrl)) {
+    imageHtml = `<div class="chat-attached-image-wrap"><img src="${escapeHtml(image.dataUrl)}" class="chat-attached-image" alt="${escapeHtml(image.name || 'Attached')}"></div>`;
+  } else if (image && image.name) {
+    imageHtml = `<div class="chat-attached-image-missing">[Image: ${escapeHtml(image.name)}]</div>`;
   }
+
+  // User text is always plain text; assistant markdown is rendered separately (sanitized)
+  const bodyHtml = pending
+    ? '<div class="chat-thinking-indicator">Thinking...</div>'
+    : (role === 'user' ? `<div class="chat-plain-text">${escapeHtml(content)}</div>` : '');
 
   row.innerHTML = `
     <div class="chat-bubble ${role}">
       <div class="bubble-header">
         <span class="bubble-role">${role === 'user' ? 'YOU' : 'ASSISTANT'}</span>
         <div class="bubble-actions">
-          <span class="bubble-time">${time}</span>
+          <span class="bubble-time">${escapeHtml(time || '')}</span>
           <button type="button" class="btn-bubble-action btn-bubble-copy" title="Copy message text">Copy</button>
-          <button type="button" class="btn-bubble-action btn-bubble-delete" title="Delete message">✕</button>
+          <button type="button" class="btn-bubble-action btn-bubble-delete" title="Delete message" aria-label="Delete message">✕</button>
         </div>
       </div>
       ${imageHtml}
-      <div class="bubble-text markdown-body">${contentHtml.startsWith('<') ? contentHtml : escapeHtml(contentHtml)}</div>
+      <div class="bubble-text markdown-body">${bodyHtml}</div>
     </div>
   `;
 
-  // Message Copy Action
   row.querySelector('.btn-bubble-copy')?.addEventListener('click', () => {
-    const textToCopy = row.querySelector('.bubble-text')?.innerText || '';
+    const stored = state.chatMessages.find(m => m.id === id);
+    const textToCopy = stored ? stored.content : (row.querySelector('.bubble-text')?.innerText || '');
     copyToClipboard(textToCopy, 'Message text copied to clipboard');
   });
 
-  // Message Delete Action
   row.querySelector('.btn-bubble-delete')?.addEventListener('click', () => {
-    row.remove();
-    const remaining = elements.chatMessagesStream.querySelectorAll('.chat-bubble-row');
-    if (remaining.length === 0) {
-      state.chatMessages = [];
-      if (elements.emptyChatPlaceholder) elements.emptyChatPlaceholder.style.display = 'flex';
-      if (elements.chatTurnCount) elements.chatTurnCount.textContent = '0 turns';
-    } else {
-      if (msgIndex !== null && msgIndex < state.chatMessages.length) {
-        state.chatMessages.splice(msgIndex, 1);
-      }
-      if (elements.chatTurnCount) {
-        elements.chatTurnCount.textContent = `${Math.ceil(state.chatMessages.length / 2)} turns`;
-      }
+    if (row.classList.contains('is-pending') && state.isChatExecuting) {
+      stopChatGeneration();
     }
+    row.remove();
+    // Delete by id: index-based deletion removed the wrong message after earlier deletes
+    state.chatMessages = state.chatMessages.filter(m => m.id !== id);
     saveChatHistory();
+    setChatEmptyState();
     showToast('Message deleted', 'info');
   });
 
-  // Code syntax highlighting if needed
-  if (window.hljs) {
-    row.querySelectorAll('pre code').forEach((block) => {
-      try { hljs.highlightElement(block); } catch (e) {}
-    });
-  }
-
   elements.chatMessagesStream.appendChild(row);
-  scrollChatToBottom();
+  scrollChatToBottom(true);
   return row;
 }
 
-function scrollChatToBottom() {
-  if (elements.chatMessagesStream) {
-    elements.chatMessagesStream.scrollTop = elements.chatMessagesStream.scrollHeight;
+// Follow new tokens only if the user hasn't scrolled up to read earlier messages
+function scrollChatToBottom(force = false) {
+  const el = elements.chatMessagesStream;
+  if (!el) return;
+  const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+  if (force || nearBottom) el.scrollTop = el.scrollHeight;
+}
+
+// ----------------------------------------------------
+// Shared request / streaming / rendering helpers
+// (one implementation used by Playground, Arena and Chat)
+// ----------------------------------------------------
+
+// Toggle a password field between hidden and revealed (sidebar + Arena keys)
+function setupPasswordToggle(buttonEl, inputEl) {
+  if (!buttonEl || !inputEl) return;
+  const eyeOpenSvg = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>`;
+  const eyeOffSvg = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>`;
+
+  buttonEl.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const isPassword = inputEl.getAttribute('type') === 'password';
+    inputEl.setAttribute('type', isPassword ? 'text' : 'password');
+    buttonEl.classList.toggle('revealed', isPassword);
+    buttonEl.title = isPassword ? 'Hide API key' : 'Show API key';
+    buttonEl.setAttribute('aria-pressed', String(isPassword));
+    buttonEl.innerHTML = isPassword ? eyeOffSvg : eyeOpenSvg;
+  });
+}
+
+// Markdown -> sanitized HTML. Model output is untrusted: without sanitizing, a response
+// containing <img onerror=...> would run script on this origin, where API keys live in localStorage.
+function renderSafeMarkdown(text) {
+  const source = String(text ?? '');
+  let html;
+  try {
+    html = window.marked ? marked.parse(source) : `<pre>${escapeHtml(source)}</pre>`;
+  } catch {
+    html = `<pre>${escapeHtml(source)}</pre>`;
+  }
+  if (window.DOMPurify) {
+    return DOMPurify.sanitize(html, { USE_PROFILE: { html: true } });
+  }
+  // Fail closed if the sanitizer did not load
+  return `<pre>${escapeHtml(source)}</pre>`;
+}
+
+function highlightCodeBlocks(container) {
+  if (!container || !window.hljs) return;
+  container.querySelectorAll('pre code').forEach((block) => {
+    try { hljs.highlightElement(block); } catch { /* ignore */ }
+  });
+}
+
+// Coalesce many stream tokens into at most one DOM render per animation frame.
+// Re-parsing markdown on every token is O(n^2) and freezes the tab on long answers.
+function createFrameRenderer(renderFn) {
+  let pending = null;
+  let scheduled = false;
+  const flush = () => {
+    scheduled = false;
+    if (pending) {
+      const args = pending;
+      pending = null;
+      renderFn(...args);
+    }
+  };
+  return {
+    schedule(...args) {
+      pending = args;
+      if (!scheduled) {
+        scheduled = true;
+        requestAnimationFrame(flush);
+      }
+    },
+    flush,
+    cancel() {
+      pending = null;
+    }
+  };
+}
+
+// Read the proxy's SSE stream, calling onEvent for each JSON event.
+// Upstream errors sent in-band ({ error }) are thrown so callers can't silently miss them.
+async function readSSEStream(response, onEvent, onReader) {
+  const reader = response.body.getReader();
+  if (onReader) onReader(reader);
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  const handleLine = (line) => {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('data:')) return;
+    const jsonStr = trimmed.slice(5).trim();
+    if (!jsonStr || jsonStr === '[DONE]') return;
+    let payload;
+    try {
+      payload = JSON.parse(jsonStr);
+    } catch {
+      return; // Partial or non-JSON frame
+    }
+    if (payload.error) {
+      const err = new Error(payload.error);
+      err.isStreamError = true;
+      throw err;
+    }
+    onEvent(payload);
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split('\n');
+    buffer = lines.pop() || '';
+    lines.forEach(handleLine);
+  }
+  if (buffer) handleLine(buffer);
+}
+
+// OpenAI streams tool calls as fragments keyed by index; merge them into whole calls
+function createToolCallAccumulator() {
+  const byIndex = new Map();
+  return {
+    add(deltas) {
+      (deltas || []).forEach((d, i) => {
+        const key = d.index ?? i;
+        const cur = byIndex.get(key) || { id: '', type: 'function', function: { name: '', arguments: '' } };
+        if (d.id) cur.id = d.id;
+        if (d.function?.name) cur.function.name = d.function.name;
+        if (d.function?.arguments) cur.function.arguments += d.function.arguments;
+        byIndex.set(key, cur);
+      });
+    },
+    list() {
+      return [...byIndex.values()].filter(tc => tc.function.name);
+    }
+  };
+}
+
+// Normalize usage from any provider shape into { prompt, completion, total }
+function normalizeUsage(usage) {
+  if (!usage) return null;
+  const prompt = usage.prompt_tokens ?? usage.promptTokens ?? usage.input_tokens;
+  const completion = usage.completion_tokens ?? usage.completionTokens ?? usage.output_tokens;
+  if (prompt === undefined && completion === undefined) return null;
+  const p = Number(prompt) || 0;
+  const c = Number(completion) || 0;
+  const total = Number(usage.total_tokens ?? usage.totalTokens) || p + c;
+  return { prompt: p, completion: c, total };
+}
+
+function estimateTokens(text) {
+  return Math.max(1, Math.ceil(String(text || '').split(/\s+/).filter(Boolean).length * 1.3));
+}
+
+// "\n\n, User:" -> ["\n\n", "User:"] with escape sequences interpreted
+function parseStopSequences(raw) {
+  if (!raw) return [];
+  return raw.split(',')
+    .map(s => s.trim().replace(/\\n/g, '\n').replace(/\\t/g, '\t'))
+    .filter(s => s.length > 0);
+}
+
+function withSystemPrompt(messages) {
+  const sys = (state.systemPrompt || '').trim();
+  return sys ? [{ role: 'system', content: sys }, ...messages] : messages;
+}
+
+// Build a /api/chat request body using the shared sidebar parameters, so every mode
+// (Playground, Arena, Chat, tool follow-ups) honors the same settings.
+function buildChatRequest({ provider, baseUrl, apiKey, model, messages, stream, includeTools = true }) {
+  const body = {
+    provider,
+    baseUrl,
+    apiKey,
+    model,
+    messages,
+    temperature: state.temperature,
+    maxTokens: state.maxTokens,
+    stream,
+    timeout: state.timeout > 0 ? state.timeout * 1000 : 0
+  };
+  if (state.topP !== undefined && state.topP !== null && Number(state.topP) !== 1) {
+    body.topP = state.topP;
+  }
+  if (state.seed !== null && state.seed !== '' && !Number.isNaN(Number(state.seed))) {
+    body.seed = Number(state.seed);
+  }
+  if (state.stop && state.stop.length > 0) body.stop = state.stop;
+  if (state.jsonMode) body.responseFormat = { type: 'json_object' };
+  if (Object.keys(state.customHeaders).length > 0) body.customHeaders = state.customHeaders;
+  if (includeTools && state.toolsEnabled && state.toolsSchema) {
+    try {
+      const tools = JSON.parse(state.toolsSchema);
+      if (Array.isArray(tools) && tools.length > 0) body.tools = tools;
+    } catch { /* invalid schema is flagged in the drawer */ }
+  }
+  return body;
+}
+
+async function readErrorResponse(res) {
+  try {
+    const data = await res.json();
+    return data.error || data.message || `HTTP ${res.status}`;
+  } catch {
+    return `HTTP ${res.status}`;
   }
 }
 
@@ -4540,7 +4628,7 @@ function copyToClipboard(text, successMessage) {
 }
 
 function escapeHtml(str) {
-  return String(str)
+  return String(str ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
